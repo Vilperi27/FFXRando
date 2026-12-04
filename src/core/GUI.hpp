@@ -17,8 +17,8 @@ enum
   ID_FAHRENHEIT,
   ID_RANDOMIZE,
   ID_VBF_BROWSE,
-  ID_INSTALL_INTO_VBF,
-  ID_RESTORE_VBF,
+  ID_INSTALL_MOD,
+  ID_UNINSTALL_MOD,
   ID_ALLOW_RANDOMIZE_KEY_ITEMS,
   ID_ALLOW_RANDOMIZE_CELESTIALS,
   ID_ALLOW_RANDOMIZE_BROTHERHOOD,
@@ -153,8 +153,8 @@ private:
   bool fahrenheit;
 
   wxTextCtrl* vbf_path_text;
-  wxCheckBox* install_into_vbf_checkbox;
-  bool install_into_vbf;
+  wxCheckBox* install_mod_checkbox;
+  bool install_mod;
 
   wxAuiNotebook* notebook;
 
@@ -215,8 +215,8 @@ public:
     seed_text( nullptr ),
     fahrenheit( false ),
     vbf_path_text( nullptr ),
-    install_into_vbf_checkbox( nullptr ),
-    install_into_vbf( false ),
+    install_mod_checkbox( nullptr ),
+    install_mod( false ),
     notebook( nullptr )
   {
     initialize();
@@ -232,9 +232,9 @@ private:
   void initialize();
   void onSeedChange( wxCommandEvent& event );
   void onBrowseVbf( wxCommandEvent& event );
-  void onInstallIntoVbf( wxCommandEvent& event );
-  void onRestoreVbf( wxCommandEvent& event );
-  wxBoxSizer* createVbfControls();
+  void onInstallMod( wxCommandEvent& event );
+  void onUninstallMod( wxCommandEvent& event );
+  wxBoxSizer* createInstallControls();
   void onRandomize( wxCommandEvent& event );
   void onPoisonIsDeadly( wxCommandEvent& event );
   void onRandomizeEnemyDrops( wxCommandEvent& event );

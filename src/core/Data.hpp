@@ -625,7 +625,6 @@ struct enemy_data_t final : public bytes_mapper_t
   uint32_t functionAddress( size_t worker, size_t function ) const;
   // Code-relative address where extendScript places appended code.
   uint32_t scriptExtensionAddress() const;
-  size_t extendedFileSize( const script_extension_t& extension ) const;
   // Grows the script chunk by the extension and moves every later chunk to match.
   void extendScript( const script_extension_t& extension );
   void test() const override;

@@ -2,16 +2,17 @@
 Randomizer for many elements of the game Final Fantasy 10
 
 # How to use
-1. Close the game, then run the executable. On first start, select `FFX_Data.vbf` from your game's `data` folder. FFXRando reads the game files it needs straight from it.
-2. Choose your options, keep "Install into game VBF" checked, and hit Randomize. The result is written directly into `FFX_Data.vbf`.
-3. Play and have fun... hopefully.
+1. Install the [External File Loader](https://www.nexusmods.com/finalfantasyxx2hdremaster/mods/150): unpack it into the game's main folder, where `FFX.exe` is.
+2. Close the game, then run FFXRando. On first start, select `FFX_Data.vbf` from your game's `data` folder. FFXRando reads the game files it needs from it and never changes it.
+3. Choose your options, keep "Install into the game" checked, and hit Randomize. The result goes into the game's `data/mods` folder.
+4. Play and have fun... hopefully.
 
-FFXRando keeps a small backup (`FFX_Data.vbf.ffxrando-backup`) next to the VBF. Each Randomize replaces the previous run, and "Restore original VBF" removes FFXRando's changes. Verifying the game files in Steam also restores the original. After a game update, verify the files in Steam and delete the backup before randomizing again.
+Each Randomize replaces the previous run. "Uninstall" removes FFXRando's files from `data/mods` and leaves other mods alone.
 
-## Using a mod loader instead
-Uncheck "Install into game VBF" and hit Randomize. Then:
-- For the FFX/X2 External File Loader mod, place the ffx_ps2 directory from the "output" folder into the `/data/mods/` folder in your games directory. **OR**
-- For the Fahrenheit Mod Loader, place the FFXRando directory (located in the "output" folder) into the `/fahrenheit/modules` folder. Dont forget to edit your loadorder file to include "FFXRando"!
+## Using Fahrenheit instead
+1. Check "Fahrenheit" and hit Randomize.
+2. Copy the `FFXRando` folder from the "output" folder into Fahrenheit's `mods` folder.
+3. Add `FFXRando` to the `loadorder` file in that folder.
 
 If no VBF has been selected and an extracted `ffx_ps2` folder is already in the input folder, FFXRando uses that folder instead.
 

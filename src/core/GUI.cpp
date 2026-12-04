@@ -125,7 +125,7 @@ void frame_t::initialize()
   main_vertical_sizer->Add( header_text, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
   main_vertical_sizer->Add( seed_header_text, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
   main_vertical_sizer->Add( seed_text, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
-  main_vertical_sizer->Add( createVbfControls(), 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
+  main_vertical_sizer->Add( createInstallControls(), 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
   main_vertical_sizer->Add( extra_text, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
   main_vertical_sizer->Add( header_panel, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
   main_vertical_sizer->Add( notebook, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
@@ -190,7 +190,12 @@ void frame_t::onRandomize( wxCommandEvent& event )
 
   randomizer = new randomizer_t( *options, dp );
 
-  if (!install_into_vbf)
+  if (fahrenheit)
+  {
+    wxLogMessage( "Finished Randomizing. Copy output/FFXRando into Fahrenheit's mods folder." );
+    return;
+  }
+  if (!install_mod)
   {
     wxLogMessage( "Finished Randomizing" );
     return;
@@ -199,8 +204,8 @@ void frame_t::onRandomize( wxCommandEvent& event )
   std::string vbf_path = vbf_path_text->GetValue().ToStdString();
   try
   {
-    vbf::install( vbf_path, collectOutputFiles() );
-    wxLogMessage( "Finished Randomizing and installed into %s", vbf_path );
+    installMod( vbf_path );
+    wxLogMessage( "Finished Randomizing and installed into %s", modsFolder( vbf_path ).string() );
   }
   catch (const std::exception& e)
   {
@@ -208,25 +213,25 @@ void frame_t::onRandomize( wxCommandEvent& event )
   }
 }
 
-wxBoxSizer* frame_t::createVbfControls()
+wxBoxSizer* frame_t::createInstallControls()
 {
   std::string saved_path = loadVbfPathSetting();
-  install_into_vbf = !saved_path.empty();
+  install_mod = !saved_path.empty();
 
   vbf_path_text = new wxTextCtrl( this, wxID_ANY, saved_path, wxDefaultPosition, wxSize( FromDIP( 420 ), -1 ), wxTE_READONLY );
   vbf_path_text->SetToolTip( "The game's FFX_Data.vbf, found in the game's data folder." );
   wxButton* browse_button = new wxButton( this, ID_VBF_BROWSE, _T( "Browse..." ) );
 
-  install_into_vbf_checkbox = new wxCheckBox( this, ID_INSTALL_INTO_VBF, _T( "Install into game VBF" ) );
-  install_into_vbf_checkbox->SetValue( install_into_vbf );
-  install_into_vbf_checkbox->SetToolTip( "If checked, Randomize writes the result straight into FFX_Data.vbf, so no mod loader is needed.\n"
-                                         "FFXRando keeps a small backup next to the VBF, and each run replaces the previous one." );
-  wxButton* restore_button = new wxButton( this, ID_RESTORE_VBF, _T( "Restore original VBF" ) );
-  restore_button->SetToolTip( "Removes FFXRando's changes from FFX_Data.vbf." );
+  install_mod_checkbox = new wxCheckBox( this, ID_INSTALL_MOD, _T( "Install into the game" ) );
+  install_mod_checkbox->SetValue( install_mod );
+  install_mod_checkbox->SetToolTip( "If checked, Randomize puts the result in the game's data/mods folder. Needs the External File Loader mod.\n"
+                                         "Each run replaces the previous one. Not used with Fahrenheit." );
+  wxButton* uninstall_button = new wxButton( this, ID_UNINSTALL_MOD, _T( "Uninstall" ) );
+  uninstall_button->SetToolTip( "Removes FFXRando's files from the game's data/mods folder." );
 
   Bind( wxEVT_BUTTON, &frame_t::onBrowseVbf, this, ID_VBF_BROWSE );
-  Bind( wxEVT_CHECKBOX, &frame_t::onInstallIntoVbf, this, ID_INSTALL_INTO_VBF );
-  Bind( wxEVT_BUTTON, &frame_t::onRestoreVbf, this, ID_RESTORE_VBF );
+  Bind( wxEVT_CHECKBOX, &frame_t::onInstallMod, this, ID_INSTALL_MOD );
+  Bind( wxEVT_BUTTON, &frame_t::onUninstallMod, this, ID_UNINSTALL_MOD );
 
   wxBoxSizer* path_row = new wxBoxSizer( wxHORIZONTAL );
   path_row->Add( new wxStaticText( this, wxID_ANY, _T( "Game VBF:" ) ), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 5 ) );
@@ -234,8 +239,8 @@ wxBoxSizer* frame_t::createVbfControls()
   path_row->Add( browse_button, 0, wxALIGN_CENTER_VERTICAL );
 
   wxBoxSizer* action_row = new wxBoxSizer( wxHORIZONTAL );
-  action_row->Add( install_into_vbf_checkbox, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 15 ) );
-  action_row->Add( restore_button, 0, wxALIGN_CENTER_VERTICAL );
+  action_row->Add( install_mod_checkbox, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 15 ) );
+  action_row->Add( uninstall_button, 0, wxALIGN_CENTER_VERTICAL );
 
   wxBoxSizer* column = new wxBoxSizer( wxVERTICAL );
   column->Add( path_row, 0, wxALIGN_CENTER );
@@ -253,24 +258,24 @@ void frame_t::onBrowseVbf( wxCommandEvent& event )
   std::string path = dialog.GetPath().ToStdString();
   vbf_path_text->SetValue( path );
   saveVbfPathSetting( path );
-  install_into_vbf = true;
-  install_into_vbf_checkbox->SetValue( true );
+  install_mod = true;
+  install_mod_checkbox->SetValue( true );
   wxLogMessage( "Restart FFXRando to load the game data from %s.", path );
 }
 
-void frame_t::onInstallIntoVbf( wxCommandEvent& event )
+void frame_t::onInstallMod( wxCommandEvent& event )
 {
-  install_into_vbf = !install_into_vbf;
-  if (install_into_vbf && vbf_path_text->GetValue().IsEmpty())
+  install_mod = !install_mod;
+  if (install_mod && vbf_path_text->GetValue().IsEmpty())
   {
     wxLogWarning( "Choose the game's FFX_Data.vbf with Browse... first." );
-    install_into_vbf = false;
-    install_into_vbf_checkbox->SetValue( false );
+    install_mod = false;
+    install_mod_checkbox->SetValue( false );
   }
-  printf( "Install into VBF: %d\n", install_into_vbf );
+  printf( "Install into the game: %d\n", install_mod );
 }
 
-void frame_t::onRestoreVbf( wxCommandEvent& event )
+void frame_t::onUninstallMod( wxCommandEvent& event )
 {
   std::string vbf_path = vbf_path_text->GetValue().ToStdString();
   if (vbf_path.empty())
@@ -281,14 +286,14 @@ void frame_t::onRestoreVbf( wxCommandEvent& event )
 
   try
   {
-    if (vbf::restore( vbf_path ))
-      wxLogMessage( "Restored the original %s.", vbf_path );
+    if (uninstallMod( vbf_path ))
+      wxLogMessage( "Removed FFXRando's files from the game." );
     else
-      wxLogMessage( "FFXRando has not modified %s, so there is nothing to restore.", vbf_path );
+      wxLogMessage( "FFXRando has no files in the game, so there is nothing to remove." );
   }
   catch (const std::exception& e)
   {
-    wxLogError( "Could not restore the VBF:\n%s", e.what() );
+    wxLogError( "Could not uninstall. Close the game if it is running.\n%s", e.what() );
   }
 }
 

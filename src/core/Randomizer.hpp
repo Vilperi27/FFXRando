@@ -150,13 +150,13 @@ public:
     rng.seed( options_pack.seed );
 
     json_data = {
+      { "Id", NAME },
       { "Name", NAME },
       { "Desc", DESCRIPTION },
       { "Authors", AUTHOR },
       { "Link", "https://github.com/nyterage/FFXRando" },
-      { "DllList", json::array() },
       { "Dependencies", json::array() },
-      { "LoadAfter", json::array() },
+      { "Flags", "NONE" },
       { "Version", VERSION },
       { "Seed", options_pack.seed_text }
     };

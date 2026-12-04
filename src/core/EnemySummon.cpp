@@ -28,7 +28,6 @@ namespace
   constexpr uint16_t MAX_SUMMON_STRENGTH = 50;
   constexpr size_t AEON_FORMATION_SLOT = 7;
   constexpr uint16_t EMPTY_FORMATION_SLOT = 0xFFFF - 0x1000;
-  constexpr size_t VBF_BLOCK_SIZE = 0x10000;
 
   // Aeon monster files that stand in battle normally, without a hidden-until-entrance appearance.
   // Most play their own exit when they die; Valefor has none, so it takes the fiend death.
@@ -680,12 +679,6 @@ namespace
     throw std::runtime_error( "monster " + std::to_string( config.monster ) + " is not set up for exactly these battles:" + found );
   }
 
-  // The VBF patcher can only replace a file with one of the same number of 64 KiB blocks.
-  bool fitsInSameBlocks( size_t size_before, size_t size_after )
-  {
-    return ( size_before + VBF_BLOCK_SIZE - 1 ) / VBF_BLOCK_SIZE == ( size_after + VBF_BLOCK_SIZE - 1 ) / VBF_BLOCK_SIZE;
-  }
-
   std::string monsterFileName( const enemy_data_t& monster )
   {
     return "m" + monster.monster_id + ".bin";
@@ -825,8 +818,6 @@ std::vector<std::vector<uint16_t>> randomizer_t::prepareSummons()
         const enemy_data_t& aeon = *data_pack.enemy_data.at( config.monster );
         checkOwnBattles( config, battles[ config.monster ] );
         extensions.push_back( buildAeonExtension( aeon, summon, member ) );
-        if (!fitsInSameBlocks( aeon.bytes.size(), aeon.extendedFileSize( extensions.back() ) ))
-          throw std::runtime_error( "monster " + aeon.monster_id + " would outgrow its VBF blocks" );
         monsters.push_back( config.monster );
       }
       for (size_t member = 0; member < summon.size(); member++)
@@ -856,10 +847,7 @@ std::set<uint16_t> randomizer_t::prepareSummoners()
       continue;
     try
     {
-      script_extension_t extension = buildSummonerExtension( enemy );
-      if (!fitsInSameBlocks( enemy.bytes.size(), enemy.extendedFileSize( extension ) ))
-        continue;
-      pending_script_extensions[ id ] = std::move( extension );
+      pending_script_extensions[ id ] = buildSummonerExtension( enemy );
       summoners.insert( static_cast< uint16_t >( id ) );
       printf( "Monster %s can summon\n", enemy.monster_id.c_str() );
     }
@@ -910,10 +898,7 @@ bool randomizer_t::makeRoomForSummon( encounter_file_t& encounter, size_t presen
     return false;
   std::vector<char> areas = encounter.chunks.at( ENCOUNTER_AREAS_CHUNK ).data;
   addSummonPositions( areas, present, summon_size );
-  std::vector<char> bytes = withAreas( encounter, areas );
-  if (!fitsInSameBlocks( encounter.bytes.size(), bytes.size() ))
-    return false;
-  encounter.bytes = std::move( bytes );
+  encounter.bytes = withAreas( encounter, areas );
   changeFileSize( file, encounter.bytes.size() );
   return true;
 }

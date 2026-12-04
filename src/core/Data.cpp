@@ -868,11 +868,6 @@ uint32_t enemy_data_t::scriptExtensionAddress() const
   return static_cast< uint32_t >( alignUp( script.size(), SCRIPT_CODE_ALIGNMENT ) - scriptCodeStart() );
 }
 
-size_t enemy_data_t::extendedFileSize( const script_extension_t& extension ) const
-{
-  return bytes.size() + buildExtendedScript( *this, extension ).script.size() - script.size();
-}
-
 void enemy_data_t::extendScript( const script_extension_t& extension )
 {
   extended_script_t extended = buildExtendedScript( *this, extension );
