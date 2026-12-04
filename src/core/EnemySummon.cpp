@@ -58,7 +58,7 @@ namespace
     uint16_t death_animation;
     std::array<own_battle_t, 2> own_battles;
   };
-  // Valefor's is Energy Blast, because Energy Ray crashes the game when Yuna is not in the battle.
+  // Valefor's is Energy Blast, because Energy Ray crashes underwater battles without Yuna.
   // Yojimbo's overdrive is the party-wide Wakizashi, because Zanmato always deals 10000.
   // Anima is weaker during its overdrive because Oblivion hits 16 times with its strength.
   constexpr std::array<aeon_t, 7> AEONS{ {
@@ -78,6 +78,9 @@ namespace
     { MON_DOG_03, 16, NO_COMMAND, 0x30E6, 0x40DA, NO_COMMAND, 67, 67, DEATH_ANIMATION_FIEND, { { { "lmyt01_07", 0x1BE, 7 }, NO_BATTLE } } },
     { MON_MAG_06, 15, 0x4092, 0x30E4, 0x40DB, 0x60E6, 67, 67, DEATH_ANIMATION_FIEND, { { { "lmyt01_07", 0x1BE, 7 }, NO_BATTLE } } },
   } };
+
+  // Overdrives with no effect for underwater battles, where the game would crash, and their land effect.
+  constexpr std::array<std::pair<uint16_t, uint16_t>, 2> LAND_OVERDRIVE_EFFECTS{ { { 0x60DF, 154 }, { 0x60E6, 515 } } };
 
   // Aeons that appear together. They fill the last formation slots; the last one leads.
   using summon_t = std::vector<const aeon_t*>;
@@ -101,6 +104,7 @@ namespace
   constexpr uint16_t FUNC_WRITE_PROPERTY = 0x7018;
   constexpr uint16_t FUNC_SET_NAME_TO_CHARACTER = 0x7091;
   constexpr uint16_t FUNC_SET_SUMMONER = 0x70D5;
+  constexpr uint16_t FUNC_SET_COMMAND_EFFECTS = 0x7104;
   constexpr uint16_t PROP_HP = 0x00;
   constexpr uint16_t PROP_MAX_HP = 0x02;
   constexpr uint16_t PROP_STRENGTH = 0x09;
@@ -490,6 +494,24 @@ namespace
     a.ret();
   }
 
+  void emitOverdrive( script_assembler_t& a, uint16_t overdrive )
+  {
+    // Some overdrives animate the summoner and crash without one. Unset, it is Tidus.
+    a.pushInt( BTL_CHR_FRONTLINE );
+    a.call( FUNC_SET_SUMMONER, false );
+    for (const auto& [command, effect] : LAND_OVERDRIVE_EFFECTS)
+    {
+      if (command != overdrive)
+        continue;
+      // The command, then its land and underwater effects.
+      a.pushInt( command );
+      a.pushInt( effect );
+      a.pushInt( effect );
+      a.call( FUNC_SET_COMMAND_EFFECTS, false );
+    }
+    a.performCommand( BTL_CHR_FRONTLINE, overdrive );
+  }
+
   void emitFightingTurn( script_assembler_t& a, const summon_t& summon, size_t member )
   {
     const aeon_t& config = *summon[ member ];
@@ -503,10 +525,7 @@ namespace
       a.jumpUnlessChance( OVERDRIVE_CHANCE_PERCENT, "no_overdrive" );
       if (weaker_overdrive)
         emitStrength( a, BTL_CHR_SELF, config.overdrive_strength_percent );
-      // Some overdrives animate the summoner and crash without one. Unset, it is Tidus.
-      a.pushInt( BTL_CHR_FRONTLINE );
-      a.call( FUNC_SET_SUMMONER, false );
-      a.performCommand( BTL_CHR_FRONTLINE, config.overdrive );
+      emitOverdrive( a, config.overdrive );
       a.ret();
       a.label( "no_overdrive" );
     }
