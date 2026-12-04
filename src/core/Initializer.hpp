@@ -45,12 +45,8 @@ struct initializer_t
     aeon_stat_data(), sphere_grid_data(), encounter_file_data(),
     gear_customize_data(), aeon_stat_customize_data(), data_pack( nullptr )
   {
-    if (!std::filesystem::exists( INPUT_FOLDER + JPPC_FOLDER ))
-    {
-      const WCHAR* message = L"Input files do not exist.\n Please be sure your extracted ffx_ps2 folder is in the input folder";
-      MessageBox( nullptr, message, L"Error", MB_OK | MB_ICONERROR );
+    if (!prepareInputFolder())
       return;
-    }
 
     data_pack = new data_pack_t(
       enemy_data,
@@ -80,6 +76,9 @@ struct initializer_t
   }
 
   ~initializer_t();
+
+  // Fills input/ from the game's FFX_Data.vbf when one is known, asking for it on first run.
+  bool prepareInputFolder();
 
   std::vector<chunk_t> chunkData( std::vector<char>& bytes, size_t size ) const;
   std::vector<char> getDataFromFile( const std::string& filepath, bool skip_header = false ) const;

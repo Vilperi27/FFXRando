@@ -1,6 +1,62 @@
 #include "Initializer.hpp"
+#include "GameFiles.hpp"
 #include <atomic>
 #include <algorithm>
+#include <commdlg.h>
+
+namespace
+{
+  void showError( const std::string& message )
+  {
+    MessageBoxA( nullptr, message.c_str(), "FFXRando", MB_OK | MB_ICONERROR );
+  }
+
+  std::string askForVbfPath()
+  {
+    char path[ MAX_PATH ] = "FFX_Data.vbf";
+    OPENFILENAMEA dialog{};
+    dialog.lStructSize = sizeof( dialog );
+    dialog.lpstrFilter = "FFX_Data.vbf\0FFX_Data.vbf\0VBF archives (*.vbf)\0*.vbf\0";
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = MAX_PATH;
+    dialog.lpstrTitle = "Select FFX_Data.vbf from your game's data folder";
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetOpenFileNameA( &dialog ) ? std::string( path ) : std::string();
+  }
+}
+
+bool initializer_t::prepareInputFolder()
+{
+  std::string vbf_path = loadVbfPathSetting();
+  if (vbf_path.empty() && !std::filesystem::exists( INPUT_FOLDER + JPPC_FOLDER ))
+  {
+    vbf_path = askForVbfPath();
+    if (vbf_path.empty())
+    {
+      showError( "FFXRando needs the game's FFX_Data.vbf, or an extracted ffx_ps2 folder inside the input folder." );
+      return false;
+    }
+    saveVbfPathSetting( vbf_path );
+  }
+
+  if (!vbf_path.empty())
+  {
+    try
+    {
+      printf( "Extracting game files from %s...\n", vbf_path.c_str() );
+      size_t count = vbf::extract( vbf_path, randomizerInputPrefixes(), INPUT_FOLDER );
+      printf( "Extracted %zu files\n", count );
+    }
+    catch (const std::exception& e)
+    {
+      // Forget the path so the next start asks for the VBF again.
+      saveVbfPathSetting( "" );
+      showError( std::string( "Could not read the game files from FFX_Data.vbf:\n" ) + e.what() );
+      return false;
+    }
+  }
+  return true;
+}
 
 std::vector<chunk_t> initializer_t::chunkData( std::vector<char>& bytes, size_t size ) const
 {

@@ -682,6 +682,244 @@ void enemy_data_t::writeLootData( const enemy_loot_data_t& lootData )
   }
 }
 
+std::vector<script_instruction_t> enemy_data_t::disassembleScript() const
+{
+  std::vector<script_instruction_t> instructions;
+  size_t code_length = read4Bytes( script, SCRIPT_CODE_LENGTH_OFFSET );
+  size_t pc = read4Bytes( script, SCRIPT_CODE_START_OFFSET );
+  size_t code_end = pc + code_length;
+  if (code_length == 0)
+    return instructions;
+  if (code_end > script.size())
+  {
+    printf( "Monster %s has an unreadable AI script, skipping script scan\n", monster_id.c_str() );
+    return instructions;
+  }
+
+  while (pc < code_end)
+  {
+    uint8_t opcode = static_cast< uint8_t >( script[ pc ] );
+    // Opcodes 0x80-0xFE carry a 2-byte operand; everything else is a single byte.
+    if (opcode < 0x80 || opcode == 0xFF)
+    {
+      instructions.push_back( { pc, opcode, 0 } );
+      pc++;
+      continue;
+    }
+    if (pc + 3 > code_end)
+      break;
+    instructions.push_back( { pc, opcode, read2Bytes( script, pc + 1 ) } );
+    pc += 3;
+  }
+  return instructions;
+}
+
+static bool isPerformCommandCall( const script_instruction_t& instruction )
+{
+  bool is_call = instruction.opcode == OPCODE_CALL || instruction.opcode == OPCODE_CALLPOPA;
+  return is_call && ( instruction.operand == FUNC_PERFORM_COMMAND || instruction.operand == FUNC_FORCE_PERFORM_COMMAND );
+}
+
+static bool isCommandPush( const script_instruction_t& instruction )
+{
+  return instruction.opcode == OPCODE_PUSHII && isRandomizableCommand( instruction.operand );
+}
+
+std::vector<size_t> enemy_data_t::findPerformedCommandOffsets() const
+{
+  std::vector<size_t> offsets;
+  std::vector<script_instruction_t> code = disassembleScript();
+  for (size_t i = 0; i + 1 < code.size(); i++)
+  {
+    if (isCommandPush( code[ i ] ) && isPerformCommandCall( code[ i + 1 ] ))
+      offsets.push_back( code[ i ].operandOffset() );
+  }
+  return offsets;
+}
+
+std::vector<targeted_command_site_t> enemy_data_t::findPartyTargetedCommandSites() const
+{
+  // Matches: findMatchingChr( FrontlineChars, property, unused, selector ) -> var; performCommand( var, command )
+  std::vector<targeted_command_site_t> sites;
+  std::vector<script_instruction_t> code = disassembleScript();
+  for (size_t i = 0; i + 8 < code.size(); i++)
+  {
+    const script_instruction_t* c = &code[ i ];
+    bool selects_party = c[ 0 ].opcode == OPCODE_PUSHII && c[ 0 ].operand == BTL_CHR_FRONTLINE &&
+      c[ 1 ].opcode == OPCODE_PUSHII && c[ 2 ].opcode == OPCODE_PUSHII && c[ 3 ].opcode == OPCODE_PUSHII &&
+      ( c[ 4 ].opcode == OPCODE_CALL || c[ 4 ].opcode == OPCODE_CALLPOPA ) && c[ 4 ].operand == FUNC_FIND_MATCHING_CHR;
+    bool stores_and_uses_target = c[ 5 ].opcode == OPCODE_POPV && c[ 6 ].opcode == OPCODE_PUSHV && c[ 5 ].operand == c[ 6 ].operand;
+    if (selects_party && stores_and_uses_target && isCommandPush( c[ 7 ] ) && isPerformCommandCall( c[ 8 ] ))
+      sites.push_back( { c[ 0 ].operandOffset(), c[ 7 ].operandOffset() } );
+  }
+  return sites;
+}
+
+size_t enemy_data_t::scriptCodeStart() const
+{
+  return read4Bytes( script, SCRIPT_CODE_START_OFFSET );
+}
+
+std::vector<script_worker_t> enemy_data_t::scriptWorkers() const
+{
+  std::vector<script_worker_t> workers;
+  uint16_t count = read2Bytes( script, SCRIPT_WORKER_COUNT_OFFSET );
+  for (uint16_t i = 0; i < count; i++)
+  {
+    size_t header = read4Bytes( script, SCRIPT_WORKER_TABLE_OFFSET + i * 4 );
+    workers.push_back( { read2Bytes( script, header + WORKER_FUNCTION_COUNT_OFFSET ), read2Bytes( script, header + WORKER_JUMP_COUNT_OFFSET ),
+                         read4Bytes( script, header + WORKER_FUNCTION_TABLE_OFFSET ), read4Bytes( script, header + WORKER_JUMP_TABLE_OFFSET ) } );
+  }
+  return workers;
+}
+
+void enemy_data_t::writeScriptDword( size_t script_offset, uint32_t value )
+{
+  write4Bytes( script, script_offset, value );
+  write4Bytes( bytes, chunks.at( 0 ).initial_offset + script_offset, value );
+}
+
+void enemy_data_t::writeScriptBytes( size_t script_offset, const std::vector<char>& data )
+{
+  for (size_t i = 0; i < data.size(); i++)
+  {
+    script[ script_offset + i ] = data[ i ];
+    bytes[ chunks.at( 0 ).initial_offset + script_offset + i ] = data[ i ];
+  }
+}
+
+static constexpr size_t SCRIPT_CODE_ALIGNMENT = 16;
+static constexpr size_t SCRIPT_TABLE_ALIGNMENT = 4;
+
+static size_t alignUp( size_t value, size_t alignment )
+{
+  return ( value + alignment - 1 ) / alignment * alignment;
+}
+
+// A script chunk with appended code, followed by the worker's jump table copied and extended.
+struct extended_script_t
+{
+  std::vector<char> script;
+  size_t jump_table_offset;
+  uint32_t code_length;
+};
+
+static extended_script_t buildExtendedScript( const enemy_data_t& enemy, const script_extension_t& extension )
+{
+  script_worker_t worker = enemy.scriptWorkers().at( extension.worker );
+  extended_script_t out{ enemy.script, 0, 0 };
+  out.script.resize( alignUp( out.script.size(), SCRIPT_CODE_ALIGNMENT ), 0 );
+  out.script.insert( out.script.end(), extension.code.begin(), extension.code.end() );
+  // The appended code must lie inside the declared code range.
+  out.code_length = static_cast< uint32_t >( out.script.size() - enemy.scriptCodeStart() );
+  out.script.resize( alignUp( out.script.size(), SCRIPT_TABLE_ALIGNMENT ), 0 );
+
+  out.jump_table_offset = out.script.size();
+  std::vector<uint32_t> jumps;
+  for (uint16_t i = 0; i < worker.jump_count; i++)
+    jumps.push_back( bytes_mapper_t::read4Bytes( enemy.script, worker.jump_table_offset + i * 4 ) );
+  jumps.insert( jumps.end(), extension.new_jumps.begin(), extension.new_jumps.end() );
+  out.script.resize( out.script.size() + jumps.size() * 4, 0 );
+  for (size_t i = 0; i < jumps.size(); i++)
+    bytes_mapper_t::write4Bytes( out.script, out.jump_table_offset + i * 4, jumps[ i ] );
+  out.script.resize( alignUp( out.script.size(), SCRIPT_CODE_ALIGNMENT ), 0 );
+  return out;
+}
+
+bool enemy_data_t::aiWorker( ai_worker_t& out ) const
+{
+  const std::vector<char>& m = mapping_bytes;
+  if (m.size() < 2)
+    return false;
+  uint8_t worker_count = static_cast< uint8_t >( m[ 0 ] );
+  uint8_t slot_count = static_cast< uint8_t >( m[ 1 ] );
+  std::vector<int> purpose( worker_count, -1 );
+  for (uint8_t slot = 0; slot < slot_count && 2u + slot < m.size(); slot++)
+  {
+    uint8_t section = static_cast< uint8_t >( m[ 2 + slot ] );
+    if (section < worker_count)
+      purpose[ section ] = slot;
+  }
+
+  size_t line = ( slot_count + 0x03 ) & ~static_cast< size_t >( 1 );
+  for (uint8_t section = 0; section < worker_count; section++)
+  {
+    size_t at = line + section * 4;
+    if (at + 4 > m.size() || purpose[ section ] != BATTLE_SLOT_MONSTER_AI)
+      continue;
+    size_t tags = read2Bytes( m, at + 2 );
+    uint16_t tag_count = read2Bytes( m, tags );
+    out.worker = static_cast< uint8_t >( m[ at ] );
+    out.tag_functions.clear();
+    for (uint16_t i = 0; i < tag_count; i++)
+      out.tag_functions.push_back( read2Bytes( m, tags + 2 + i * 2 ) );
+    return out.worker < scriptWorkers().size();
+  }
+  return false;
+}
+
+uint32_t enemy_data_t::functionAddress( size_t worker, size_t function ) const
+{
+  return read4Bytes( script, scriptWorkers().at( worker ).function_table_offset + function * 4 );
+}
+
+uint32_t enemy_data_t::scriptExtensionAddress() const
+{
+  return static_cast< uint32_t >( alignUp( script.size(), SCRIPT_CODE_ALIGNMENT ) - scriptCodeStart() );
+}
+
+size_t enemy_data_t::extendedFileSize( const script_extension_t& extension ) const
+{
+  return bytes.size() + buildExtendedScript( *this, extension ).script.size() - script.size();
+}
+
+void enemy_data_t::extendScript( const script_extension_t& extension )
+{
+  extended_script_t extended = buildExtendedScript( *this, extension );
+  script_worker_t worker = scriptWorkers().at( extension.worker );
+  size_t header = read4Bytes( script, SCRIPT_WORKER_TABLE_OFFSET + extension.worker * 4 );
+  write4Bytes( extended.script, SCRIPT_CODE_LENGTH_OFFSET, extended.code_length );
+  // Every vanilla script stores its own size here.
+  write4Bytes( extended.script, SCRIPT_SIZE_OFFSET, static_cast< int >( extended.script.size() ) );
+  write2Bytes( extended.script, header + WORKER_JUMP_COUNT_OFFSET, static_cast< int >( worker.jump_count + extension.new_jumps.size() ) );
+  write4Bytes( extended.script, header + WORKER_JUMP_TABLE_OFFSET, static_cast< int >( extended.jump_table_offset ) );
+  for (const auto& [function, address] : extension.entries)
+    write4Bytes( extended.script, worker.function_table_offset + function * 4, address );
+
+  size_t start = chunks.at( 0 ).initial_offset;
+  size_t old_end = start + script.size();
+  size_t growth = extended.script.size() - script.size();
+  std::vector<char> rebuilt( bytes.begin(), bytes.begin() + start );
+  rebuilt.insert( rebuilt.end(), extended.script.begin(), extended.script.end() );
+  rebuilt.insert( rebuilt.end(), bytes.begin() + old_end, bytes.end() );
+
+  // Chunk offsets are absolute; every chunk after the script moves by the growth.
+  uint32_t chunk_count = read4Bytes( bytes, 0x00 );
+  for (uint32_t i = 0; i <= chunk_count; i++)
+  {
+    uint32_t offset = read4Bytes( rebuilt, 4 + i * 4 );
+    if (offset != 0 && offset != 0xFFFFFFFF && offset >= old_end)
+      write4Bytes( rebuilt, 4 + i * 4, static_cast< int >( offset + growth ) );
+  }
+  for (chunk_t& chunk : chunks)
+    if (chunk.initial_offset >= old_end)
+      chunk.initial_offset += growth;
+  if (stats_data->initial_offset >= old_end)
+    stats_data->initial_offset += growth;
+  if (loot_data->initial_offset >= old_end)
+    loot_data->initial_offset += growth;
+
+  bytes = std::move( rebuilt );
+  script = std::move( extended.script );
+  chunks.at( 0 ).data = script;
+}
+
+void enemy_data_t::writeScriptWord( size_t script_offset, uint16_t value )
+{
+  write2Bytes( script, script_offset, value );
+  write2Bytes( bytes, chunks.at( 0 ).initial_offset + script_offset, value );
+}
+
 void enemy_data_t::writeStatsData( const enemy_stat_data_t& statsData )
 {
   stats_bytes = statsData.bytes;

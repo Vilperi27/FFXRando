@@ -6,6 +6,8 @@
 #include <filesystem>
 #include <thread>
 #include <vector>
+#include <map>
+#include <set>
 #include <mutex>
 #include <iostream>
 #include <iomanip>
@@ -36,6 +38,14 @@ private:
   std::vector<uint8_t> standard_sphere_grid_node_ids;
   std::vector<uint8_t> expert_sphere_grid_node_ids;
   std::vector<uint16_t> random_monster_encounter_ids;
+  std::unordered_map<uint16_t, uint16_t> command_pool_keys;
+  std::map<uint16_t, std::vector<uint16_t>> commands_by_pool;
+  std::vector<uint16_t> battle_items;
+  // Script code to append to monsters once their other edits are done, keyed by monster ID.
+  std::unordered_map<int, script_extension_t> pending_script_extensions;
+  std::vector<char> file_size_table;
+  // Where the size table holds each monster and battle file's size, keyed by file name.
+  std::map<std::string, size_t> file_size_offsets;
 
   // Shuffled vectors
   std::vector<character_stats_t*> shuffled_player_stats_data;
@@ -117,6 +127,12 @@ public:
     standard_sphere_grid_node_ids(),
     expert_sphere_grid_node_ids(),
     random_monster_encounter_ids(),
+    command_pool_keys(),
+    commands_by_pool(),
+    battle_items(),
+    pending_script_extensions(),
+    file_size_table(),
+    file_size_offsets(),
     shuffled_player_stats_data(),
     shuffled_aeon_scaling_data(),
     shuffled_aeon_stat_data(),
@@ -145,6 +161,7 @@ public:
       { "Seed", options_pack.seed_text }
     };
 
+    restoreOriginalEnemies();
     getFieldItems();
     getShopItems();
     getMonsterItems();
@@ -296,6 +313,21 @@ public:
   void shuffleEnemyStats( enemy_data_t* enemy );
   void randomizeEnemyElementalAffinities( enemy_data_t* enemy );
   void randomizeEnemyGearDrops( enemy_data_t* enemy );
+  void loadCommandPoolKeys( const std::string& filename, uint16_t base_id );
+  bool isAbilityRandomizable( const enemy_data_t& enemy ) const;
+  void populateMonsterCommandPools();
+  void randomizeEnemyAbilities( enemy_data_t* enemy );
+  void loadBattleItems();
+  void addEnemyItemUse( enemy_data_t* enemy );
+  std::vector<std::vector<uint16_t>> prepareSummons();
+  std::set<uint16_t> prepareSummoners();
+  void loadFileSizeTable();
+  void writeFileSizeTable();
+  void changeFileSize( const std::string& file, size_t size );
+  bool makeRoomForSummon( encounter_file_t& encounter, size_t present, size_t summon_size );
+  void addEnemySummons();
+  void applyScriptExtension( enemy_data_t* enemy );
+  void restoreOriginalEnemies();
   void doEnemyRandomization();
 
   // Random Encounters

@@ -361,11 +361,155 @@ void randomizer_t::randomizeEnemyGearDrops( enemy_data_t* enemy )
   enemy->writeLootData( loot );
 }
 
+// Records of a battle kernel file such as item.bin or command.bin, in ID order.
+static std::vector<std::vector<char>> readKernelRecords( const std::string& filename )
+{
+  std::vector<char> bytes = bytes_mapper_t::fileToBytes( INPUT_FOLDER + BATTLE_KERNEL_FOLDER + filename );
+  if (bytes.empty())
+  {
+    std::cerr << "Could not read " << filename << ", enemy abilities and items from it will not be randomized" << std::endl;
+    return {};
+  }
+
+  uint16_t last_index = bytes_mapper_t::read2Bytes( bytes, KERNEL_LAST_INDEX_OFFSET );
+  uint16_t record_size = bytes_mapper_t::read2Bytes( bytes, KERNEL_RECORD_SIZE_OFFSET );
+  uint32_t data_start = bytes_mapper_t::read4Bytes( bytes, KERNEL_DATA_START_OFFSET );
+  std::vector<std::vector<char>> records;
+  for (uint32_t i = 0; i <= last_index; i++)
+  {
+    size_t start = data_start + i * record_size;
+    if (start + record_size > bytes.size())
+      break;
+    records.emplace_back( bytes.begin() + start, bytes.begin() + start + record_size );
+  }
+  return records;
+}
+
+void randomizer_t::loadCommandPoolKeys( const std::string& filename, uint16_t base_id )
+{
+  std::vector<std::vector<char>> records = readKernelRecords( filename );
+  // Player spells cost MP and monster abilities don't, so they get separate pools.
+  uint16_t source_bit = base_id == COMMAND_BASE_ID ? 0x200 : 0;
+  for (size_t i = 0; i < records.size(); i++)
+  {
+    uint8_t caster_anim = static_cast< uint8_t >( records[ i ][ COMMAND_CASTER_ANIM_OFFSET ] );
+    bool targets_enemies = ( records[ i ][ COMMAND_TARGETING_OFFSET ] & TARGETING_ENEMIES_FLAG ) != 0;
+    uint16_t key = source_bit | ( targets_enemies ? 0x100 : 0 ) | caster_anim;
+    command_pool_keys[ static_cast< uint16_t >( base_id + i ) ] = key;
+  }
+}
+
+void randomizer_t::loadBattleItems()
+{
+  // Items usable in battle can target something and have an effect animation.
+  std::vector<std::vector<char>> records = readKernelRecords( "item.bin" );
+  for (size_t i = 0; i < records.size(); i++)
+  {
+    bool can_target = ( records[ i ][ COMMAND_TARGETING_OFFSET ] & TARGETING_ENABLED_FLAG ) != 0;
+    bool has_effect = bytes_mapper_t::read2Bytes( records[ i ], COMMAND_EFFECT_ANIM_OFFSET ) != 0;
+    if (can_target && has_effect)
+      battle_items.push_back( static_cast< uint16_t >( ITEM_BASE_ID + i ) );
+  }
+}
+
+void randomizer_t::addEnemyItemUse( enemy_data_t* enemy )
+{
+  if (!isAbilityRandomizable( *enemy ) || battle_items.empty())
+    return;
+
+  // Only monsters with another action keep attacking after one action becomes an item.
+  std::set<uint16_t> actions;
+  for (size_t offset : enemy->findPerformedCommandOffsets())
+    actions.insert( bytes_mapper_t::read2Bytes( enemy->script, offset ) );
+  std::vector<targeted_command_site_t> sites = enemy->findPartyTargetedCommandSites();
+  if (actions.size() < 2 || sites.empty())
+    return;
+
+  const targeted_command_site_t& site = randomElement( sites );
+  uint16_t item = randomElement( battle_items );
+  enemy->writeScriptWord( site.command_offset, item );
+  enemy->writeScriptWord( site.group_offset, BTL_CHR_ALL_ACTORS );
+  printf( "Monster %s may now use item %#06x on anyone\n", enemy->monster_id.c_str(), item );
+}
+
+bool randomizer_t::isAbilityRandomizable( const enemy_data_t& enemy ) const
+{
+  // Same eligibility as encounter randomization, which keeps tutorial and story-scripted fights intact.
+  uint16_t id = static_cast< uint16_t >( std::stoi( enemy.monster_id ) );
+  return std::find( random_monster_encounter_ids.begin(), random_monster_encounter_ids.end(), id ) != random_monster_encounter_ids.end();
+}
+
+void randomizer_t::populateMonsterCommandPools()
+{
+  loadCommandPoolKeys( "command.bin", COMMAND_BASE_ID );
+  loadCommandPoolKeys( "monmagic1.bin", MONMAGIC1_BASE_ID );
+  loadCommandPoolKeys( "monmagic2.bin", MONMAGIC2_BASE_ID );
+
+  // Pool only commands some monster actually performs. Pools share a caster animation, so the
+  // replacement uses a motion slot the monster's model is likely to have, and a target side.
+  std::map<uint16_t, std::set<uint16_t>> pools;
+  for (auto& enemy : data_pack.enemy_data)
+  {
+    if (!isAbilityRandomizable( *enemy.second ))
+      continue;
+    for (size_t offset : enemy.second->findPerformedCommandOffsets())
+    {
+      uint16_t command = bytes_mapper_t::read2Bytes( enemy.second->script, offset );
+      auto key = command_pool_keys.find( command );
+      if (key != command_pool_keys.end())
+        pools[ key->second ].insert( command );
+    }
+  }
+
+  for (auto& [key, commands] : pools)
+    commands_by_pool[ key ] = std::vector<uint16_t>( commands.begin(), commands.end() );
+}
+
+void randomizer_t::randomizeEnemyAbilities( enemy_data_t* enemy )
+{
+  if (!isAbilityRandomizable( *enemy ))
+    return;
+
+  // Same original command maps to the same replacement throughout one monster's script.
+  std::unordered_map<uint16_t, uint16_t> replacements;
+  for (size_t offset : enemy->findPerformedCommandOffsets())
+  {
+    uint16_t original = bytes_mapper_t::read2Bytes( enemy->script, offset );
+    auto key = command_pool_keys.find( original );
+    if (key == command_pool_keys.end())
+      continue;
+
+    auto [replacement, inserted] = replacements.try_emplace( original, original );
+    if (inserted)
+      replacement->second = randomElement( commands_by_pool.at( key->second ) );
+    enemy->writeScriptWord( offset, replacement->second );
+  }
+}
+
+// An earlier run in this session changed the loaded data; its script code must not be added twice.
+void randomizer_t::restoreOriginalEnemies()
+{
+  for (auto& [id, enemy] : data_pack.enemy_data)
+  {
+    const enemy_data_t& original = *data_pack.unmodified_enemy_data.at( id );
+    delete enemy;
+    enemy = new enemy_data_t( original.monster_id, original.bytes );
+  }
+  for (encounter_file_t*& encounter : data_pack.encounter_files)
+  {
+    std::string name = encounter->name;
+    std::vector<char> bytes = bytes_mapper_t::fileToBytes( INPUT_FOLDER + BTL_FOLDER + name + "/" + name + ".bin" );
+    delete encounter;
+    encounter = new encounter_file_t( bytes, name );
+  }
+}
+
 void randomizer_t::doEnemyRandomization()
 {
   if (!options_pack.randomize_enemy_drops && !options_pack.randomize_enemy_steals && !options_pack.randomize_enemy_bribes && !options_pack.randomize_enemy_gear_drops &&
        !options_pack.randomize_enemy_stats && !options_pack.randomize_enemy_stats_defensive && !options_pack.randomize_enemy_stats_shuffle &&
-       !options_pack.randomize_enemy_elemental_affinities && !options_pack.swap_random_stats && !options_pack.scale_encounter_stats)
+       !options_pack.randomize_enemy_elemental_affinities && !options_pack.randomize_enemy_abilities && !options_pack.enemies_use_items && !options_pack.enemies_summon &&
+       !options_pack.swap_random_stats && !options_pack.scale_encounter_stats)
     return;
 
   doRandomEcnounterRandomization();
@@ -374,6 +518,13 @@ void randomizer_t::doEnemyRandomization()
   if (options_pack.randomize_enemy_stats_defensive || options_pack.randomize_enemy_stats_shuffle)
     for (auto& enemy : data_pack.enemy_data)
       addEnemyDefenses( enemy.second );
+
+  if (options_pack.randomize_enemy_abilities)
+    populateMonsterCommandPools();
+  if (options_pack.enemies_use_items)
+    loadBattleItems();
+  if (options_pack.enemies_summon)
+    addEnemySummons();
 
   for (auto& enemy : data_pack.enemy_data)
   {
@@ -417,6 +568,16 @@ void randomizer_t::doEnemyRandomization()
       printf( "Randomizing Enemy Elemental Affinities for monster %s\n", enemy.second->monster_id.c_str() );
       randomizeEnemyElementalAffinities( enemy.second );
     }
+    if (options_pack.randomize_enemy_abilities)
+    {
+      printf( "Randomizing Enemy Abilities for monster %s\n", enemy.second->monster_id.c_str() );
+      randomizeEnemyAbilities( enemy.second );
+    }
+    if (options_pack.enemies_use_items)
+      addEnemyItemUse( enemy.second );
+    // Last, because it moves the chunks the edits above write into.
+    if (options_pack.enemies_summon)
+      applyScriptExtension( enemy.second );
 
     printf( "Reconstructing files for for monster %s\n", enemy.second->monster_id.c_str() );
     std::string pathstr = OUTPUT_FOLDER + prefix + MONSTER_FOLDER + "_m" + enemy.second->monster_id;
@@ -425,4 +586,6 @@ void randomizer_t::doEnemyRandomization()
     std::string filepath = pathstr + "/m" + enemy.second->monster_id + ".bin";
     enemy.second->writeBytesToNewFile( enemy.second->bytes, filepath );
   }
+  if (!file_size_table.empty())
+    writeFileSizeTable();
 }

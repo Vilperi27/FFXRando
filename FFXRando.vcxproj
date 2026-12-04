@@ -185,6 +185,7 @@
     <ClCompile Include="src\core\BytesHelper.cpp" />
     <ClCompile Include="src\core\Data.cpp" />
     <ClCompile Include="src\core\EnemyDataRandomizer.cpp" />
+    <ClCompile Include="src\core\EnemySummon.cpp" />
     <ClCompile Include="src\core\FFXRando.cpp" />
     <ClCompile Include="src\core\GearRandomizer.cpp" />
     <ClCompile Include="src\core\GUI.cpp" />
@@ -194,6 +195,7 @@
     <ClCompile Include="src\core\RandomEncounterRandomizer.cpp" />
     <ClCompile Include="src\core\ShopRandomizer.cpp" />
     <ClCompile Include="src\core\SphereGridRandomizer.cpp" />
+    <ClCompile Include="src\core\Vbf.cpp" />
   </ItemGroup>
   <ItemGroup>
     <CopyFileToFolders Include="C:\wxWidgets\wxWidgets\lib\vc_x64_dll\wxbase330u_vc_x64_custom.dll" />

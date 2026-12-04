@@ -27,6 +27,10 @@ static const std::string INPUT_FOLDER = "input/";
 static const std::string OUTPUT_FOLDER = "output/";
 static const std::string FAHRENHEIT_PREFIX = "FFXRando/efl/x/";
 static const std::string FFX_FOLDER = "/ffx_ps2/ffx/";
+// The game takes monster and battle file sizes from here, not from the files.
+static const std::string FILE_SIZE_TABLE = FFX_FOLDER + "/proj/prog/cdidx/jp/sizetbl.vita.bin";
+// The file path of each size table entry.
+static const std::string FILE_NAME_TABLE = FFX_FOLDER + "/proj/battle/jp/cddata/cdrom.fnd";
 static const std::string JPPC_FOLDER = FFX_FOLDER + "/master/jppc/";
 static const std::string USPC_FOLDER = FFX_FOLDER + "/master/new_uspc/";
 static const std::string USPC_BTL_KERN_FOLDER = USPC_FOLDER + "/battle/kernel/";
@@ -484,6 +488,96 @@ struct enemy_stat_data_t final : public bytes_mapper_t
   void test() const override;
 };
 
+// Monster AI script bytecode, as documented by Karifean's FFXDataParser.
+static constexpr size_t SCRIPT_CODE_LENGTH_OFFSET = 0x00;
+static constexpr size_t SCRIPT_SIZE_OFFSET = 0x10;
+static constexpr size_t SCRIPT_CODE_START_OFFSET = 0x30;
+static constexpr size_t SCRIPT_WORKER_COUNT_OFFSET = 0x34;
+static constexpr size_t SCRIPT_WORKER_TABLE_OFFSET = 0x38;
+static constexpr size_t WORKER_FUNCTION_COUNT_OFFSET = 0x08;
+static constexpr size_t WORKER_JUMP_COUNT_OFFSET = 0x0A;
+static constexpr size_t WORKER_FUNCTION_TABLE_OFFSET = 0x20;
+static constexpr size_t WORKER_JUMP_TABLE_OFFSET = 0x24;
+static constexpr uint8_t OPCODE_PUSHII = 0xAE;
+static constexpr uint8_t OPCODE_CALL = 0xB5;
+static constexpr uint8_t OPCODE_CALLPOPA = 0xD8;
+static constexpr uint8_t OPCODE_PUSHV = 0x9F;
+static constexpr uint8_t OPCODE_POPV = 0xA0;
+static constexpr uint16_t FUNC_PERFORM_COMMAND = 0x700B;
+static constexpr uint16_t FUNC_FIND_MATCHING_CHR = 0x7010;
+static constexpr uint16_t FUNC_FORCE_PERFORM_COMMAND = 0x705A;
+// Battle character groups: front-line party members, and every actor on the field.
+static constexpr uint16_t BTL_CHR_FRONTLINE = 0xFFF2;
+static constexpr uint16_t BTL_CHR_ALL_ACTORS = 0xFFFB;
+
+// Command IDs: item.bin at 0x2000, command.bin (player spells/skills) at 0x3000, monmagic1.bin at 0x4000, monmagic2.bin at 0x6000.
+static constexpr uint16_t ITEM_BASE_ID = 0x2000;
+static constexpr uint16_t COMMAND_BASE_ID = 0x3000;
+static constexpr uint16_t MONMAGIC1_BASE_ID = 0x4000;
+static constexpr uint16_t MONMAGIC2_BASE_ID = 0x6000;
+static constexpr size_t KERNEL_LAST_INDEX_OFFSET = 0x0A;
+static constexpr size_t KERNEL_RECORD_SIZE_OFFSET = 0x0C;
+static constexpr size_t KERNEL_DATA_START_OFFSET = 0x10;
+static constexpr size_t COMMAND_CASTER_ANIM_OFFSET = 0x15;
+static constexpr size_t COMMAND_TARGETING_OFFSET = 0x1A;
+static constexpr uint8_t TARGETING_ENABLED_FLAG = 0x01;
+static constexpr uint8_t TARGETING_ENEMIES_FLAG = 0x02;
+static constexpr size_t COMMAND_EFFECT_ANIM_OFFSET = 0x10;
+
+inline bool isRandomizableCommand( uint16_t id )
+{
+  uint16_t group = id & 0xF000;
+  return group == COMMAND_BASE_ID || group == MONMAGIC1_BASE_ID || group == MONMAGIC2_BASE_ID;
+}
+
+struct script_instruction_t
+{
+  size_t offset;
+  uint8_t opcode;
+  uint16_t operand;
+
+  size_t operandOffset() const { return offset + 1; }
+};
+
+// A performCommand call whose target was picked from the front-line party.
+struct targeted_command_site_t
+{
+  size_t group_offset;
+  size_t command_offset;
+};
+
+// Where one worker's function entry points and jump targets live in the script chunk.
+struct script_worker_t
+{
+  uint16_t function_count;
+  uint16_t jump_count;
+  size_t function_table_offset;
+  size_t jump_table_offset;
+};
+
+// Code appended to one worker of a monster's AI script. Addresses are code-relative; new jumps
+// follow the worker's existing jump table entries, and entries points functions at new code.
+struct script_extension_t
+{
+  size_t worker;
+  std::vector<char> code;
+  std::vector<uint32_t> new_jumps;
+  std::vector<std::pair<size_t, uint32_t>> entries;
+};
+
+// The worker that runs a monster's battle AI, and the function each combat handler tag runs
+// (onTurn, preTurn, onTargeted, onHit, onDeath, ...); 0xFFFF where a tag has none.
+struct ai_worker_t
+{
+  size_t worker;
+  std::vector<uint16_t> tag_functions;
+};
+static constexpr uint8_t BATTLE_SLOT_MONSTER_AI = 0x3D;
+static constexpr uint16_t NO_FUNCTION = 0xFFFF;
+static constexpr size_t TAG_ON_TURN = 0;
+static constexpr size_t TAG_ON_HIT = 3;
+static constexpr size_t TAG_ON_DEATH = 4;
+
 struct enemy_data_t final : public bytes_mapper_t
 {
   std::string monster_id;
@@ -518,6 +612,22 @@ struct enemy_data_t final : public bytes_mapper_t
   void mapChunks();
   void writeLootData( const enemy_loot_data_t& lootData );
   void writeStatsData( const enemy_stat_data_t& statsData );
+  // Script offsets of command IDs passed straight to performCommand/forcePerformCommand.
+  std::vector<size_t> findPerformedCommandOffsets() const;
+  std::vector<targeted_command_site_t> findPartyTargetedCommandSites() const;
+  std::vector<script_instruction_t> disassembleScript() const;
+  std::vector<script_worker_t> scriptWorkers() const;
+  size_t scriptCodeStart() const;
+  void writeScriptWord( size_t script_offset, uint16_t value );
+  void writeScriptDword( size_t script_offset, uint32_t value );
+  void writeScriptBytes( size_t script_offset, const std::vector<char>& data );
+  bool aiWorker( ai_worker_t& out ) const;
+  uint32_t functionAddress( size_t worker, size_t function ) const;
+  // Code-relative address where extendScript places appended code.
+  uint32_t scriptExtensionAddress() const;
+  size_t extendedFileSize( const script_extension_t& extension ) const;
+  // Grows the script chunk by the extension and moves every later chunk to match.
+  void extendScript( const script_extension_t& extension );
   void test() const override;
 };
 
@@ -1530,6 +1640,9 @@ struct options_pack_t
   bool poison_is_deadly;
   bool randomize_starting_overdrive_mode;
   bool randomize_enemy_elemental_affinities;
+  bool randomize_enemy_abilities;
+  bool enemies_use_items;
+  bool enemies_summon;
   bool randomize_encounters;
 
   bool shuffle_sphere_grid;
@@ -1584,6 +1697,9 @@ struct options_pack_t
       poison_is_deadly( false ),
       randomize_starting_overdrive_mode( false ),
       randomize_enemy_elemental_affinities( false ),
+      randomize_enemy_abilities( false ),
+      enemies_use_items( false ),
+      enemies_summon( false ),
       randomize_encounters( false ),
       shuffle_sphere_grid( false ),
       randomize_sphere_grid_true( false ),
@@ -1633,6 +1749,9 @@ struct options_pack_t
     bool poison_is_deadly,
     bool randomize_starting_overdrive_mode,
     bool randomize_enemy_elemental_affinities,
+    bool randomize_enemy_abilities,
+    bool enemies_use_items,
+    bool enemies_summon,
     bool randomize_encounters,
     bool shuffle_sphere_grid,
     bool randomize_sphere_grid_true,
@@ -1680,6 +1799,9 @@ struct options_pack_t
     poison_is_deadly( poison_is_deadly ),
     randomize_starting_overdrive_mode( randomize_starting_overdrive_mode ),
     randomize_enemy_elemental_affinities( randomize_enemy_elemental_affinities ),
+    randomize_enemy_abilities( randomize_enemy_abilities ),
+    enemies_use_items( enemies_use_items ),
+    enemies_summon( enemies_summon ),
     randomize_encounters( randomize_encounters ),
     shuffle_sphere_grid( shuffle_sphere_grid ),
     randomize_sphere_grid_true( randomize_sphere_grid_true ),

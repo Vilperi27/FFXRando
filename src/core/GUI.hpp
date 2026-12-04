@@ -16,6 +16,9 @@ enum
   ID_KEEP_THINGS_SANE,
   ID_FAHRENHEIT,
   ID_RANDOMIZE,
+  ID_VBF_BROWSE,
+  ID_INSTALL_INTO_VBF,
+  ID_RESTORE_VBF,
   ID_ALLOW_RANDOMIZE_KEY_ITEMS,
   ID_ALLOW_RANDOMIZE_CELESTIALS,
   ID_ALLOW_RANDOMIZE_BROTHERHOOD,
@@ -29,6 +32,9 @@ enum
   ID_RANDOMIZE_ENEMY_STATS_DEFENSIVE,
   ID_RANDOMIZE_ENEMY_STATS_SHUFFLE,
   ID_RANDOMIZE_ENEMY_ELEMENTAl_AFFINITIES,
+  ID_RANDOMIZE_ENEMY_ABILITIES,
+  ID_ENEMIES_USE_ITEMS,
+  ID_ENEMIES_SUMMON,
   ID_RANDOMIZE_ENCOUNTERS,
   ID_RANDOMIZE_ITEM_SHOPS,
   ID_RANDOMIZE_ITEM_SHOP_PRICES,
@@ -116,6 +122,9 @@ private:
   bool poison_is_deadly;
   bool randomize_starting_overdrive_mode;
   bool randomize_enemy_elemental_affinities;
+  bool randomize_enemy_abilities;
+  bool enemies_use_items;
+  bool enemies_summon;
   bool randomize_encounters;
 
   bool shuffle_sphere_grid;
@@ -142,6 +151,10 @@ private:
   wxTextCtrl* seed_text;
 
   bool fahrenheit;
+
+  wxTextCtrl* vbf_path_text;
+  wxCheckBox* install_into_vbf_checkbox;
+  bool install_into_vbf;
 
   wxAuiNotebook* notebook;
 
@@ -177,6 +190,9 @@ public:
     poison_is_deadly( false ),
     randomize_starting_overdrive_mode( false ),
     randomize_enemy_elemental_affinities( false ),
+    randomize_enemy_abilities( false ),
+    enemies_use_items( false ),
+    enemies_summon( false ),
     randomize_encounters( false ),
     shuffle_sphere_grid( false ),
     randomize_sphere_grid_true( false ),
@@ -198,6 +214,9 @@ public:
     seed( std::chrono::system_clock::now().time_since_epoch().count() ),
     seed_text( nullptr ),
     fahrenheit( false ),
+    vbf_path_text( nullptr ),
+    install_into_vbf_checkbox( nullptr ),
+    install_into_vbf( false ),
     notebook( nullptr )
   {
     initialize();
@@ -212,6 +231,10 @@ public:
 private:
   void initialize();
   void onSeedChange( wxCommandEvent& event );
+  void onBrowseVbf( wxCommandEvent& event );
+  void onInstallIntoVbf( wxCommandEvent& event );
+  void onRestoreVbf( wxCommandEvent& event );
+  wxBoxSizer* createVbfControls();
   void onRandomize( wxCommandEvent& event );
   void onPoisonIsDeadly( wxCommandEvent& event );
   void onRandomizeEnemyDrops( wxCommandEvent& event );
@@ -223,6 +246,9 @@ private:
   void onRandomizeEnemyStatsDefensive( wxCommandEvent& event );
   void onRandomizeEnemyStatsShuffle( wxCommandEvent& event );
   void onRandomizeEnemyElementalAffinities( wxCommandEvent& event );
+  void onRandomizeEnemyAbilities( wxCommandEvent& event );
+  void onEnemiesUseItems( wxCommandEvent& event );
+  void onEnemiesSummon( wxCommandEvent& event );
 
   void onRandomizeItemShops( wxCommandEvent& event );
   void onRandomizeGearShops( wxCommandEvent& event );
@@ -289,6 +315,9 @@ struct enemy_options_panel_t : public wxPanel
   wxCheckBox* randomizeEnemyBribesCheckbox;
   wxCheckBox* randomizeEnemyGearDropsCheckbox;
   wxCheckBox* randomizeEnemyElementalAffinitiesCheckbox;
+  wxCheckBox* randomizeEnemyAbilitiesCheckbox;
+  wxCheckBox* enemiesUseItemsCheckbox;
+  wxCheckBox* enemiesSummonCheckbox;
   wxCheckBox* randomizeEncountersCheckbox;
 
   enemy_options_panel_t( wxAuiNotebook* frame ) : wxPanel( frame, wxID_ANY, wxDefaultPosition, wxSize( 335, 350 ), wxBORDER_NONE),
@@ -298,6 +327,9 @@ struct enemy_options_panel_t : public wxPanel
     randomizeEnemyBribesCheckbox( nullptr ),
     randomizeEnemyGearDropsCheckbox( nullptr ),
     randomizeEnemyElementalAffinitiesCheckbox( nullptr ),
+    randomizeEnemyAbilitiesCheckbox( nullptr ),
+    enemiesUseItemsCheckbox( nullptr ),
+    enemiesSummonCheckbox( nullptr ),
     randomizeEncountersCheckbox( nullptr )
   {
     wxBoxSizer* sizer = new wxBoxSizer( wxVERTICAL );
@@ -311,6 +343,12 @@ struct enemy_options_panel_t : public wxPanel
     randomizeEnemyGearDropsCheckbox = new wxCheckBox( this, ID_RANDOMIZE_ENEMY_GEAR_DROPS, _T( "Randomize Enemy Gear Drops" ), wxDefaultPosition, wxDefaultSize, 0 );
     randomizeEnemyElementalAffinitiesCheckbox = new wxCheckBox( this, ID_RANDOMIZE_ENEMY_ELEMENTAl_AFFINITIES, _T( "Randomize Enemy Elemental Affinities" ), wxDefaultPosition, wxDefaultSize, 0 );
     randomizeEnemyElementalAffinitiesCheckbox->SetToolTip( "If checked, enemy elemental affinities will be randomized. This includes:\n- Weaknesss \n- Resists \n- Immunities \n- Absorbs\n\nThis is slightly skewed in favor of giving an enemy a weakness if it gets an affinity." );
+    randomizeEnemyAbilitiesCheckbox = new wxCheckBox( this, ID_RANDOMIZE_ENEMY_ABILITIES, _T( "Randomize Enemy Abilities (Experimental)" ), wxDefaultPosition, wxDefaultSize, 0 );
+    randomizeEnemyAbilitiesCheckbox->SetToolTip( "If checked, the abilities enemies use are swapped for other enemy abilities with the same casting animation and target side.\nSpells like Fire or Cure are only swapped with other spells.\n\nOnly affects enemies that random encounter randomization can also swap, so tutorial and story boss fights are left alone.\nExperimental: may crash or soft-lock in some battles." );
+    enemiesUseItemsCheckbox = new wxCheckBox( this, ID_ENEMIES_USE_ITEMS, _T( "Enemies Use Items (Experimental)" ), wxDefaultPosition, wxDefaultSize, 0 );
+    enemiesUseItemsCheckbox->SetToolTip( "If checked, enemies with more than one attack get a random battle item as one of their actions.\nThey use it on a random target, which can be your party, their allies or themselves.\n\nExperimental: may crash or soft-lock in some battles." );
+    enemiesSummonCheckbox = new wxCheckBox( this, ID_ENEMIES_SUMMON, _T( "Enemies Summon Aeons (Experimental)" ), wxDefaultPosition, wxDefaultSize, 0 );
+    enemiesSummonCheckbox->SetToolTip( "If checked, some enemies can summon an aeon (Valefor, Ifrit, Ixion, Shiva, Bahamut, Anima, Yojimbo or the Magus Sisters).\nThe aeon replaces every enemy on the field and uses its own attacks and overdrive. When it dies, the enemies still alive come back.\n\nExperimental: may crash or soft-lock in some battles." );
     randomizeEncountersCheckbox = new wxCheckBox( this, ID_RANDOMIZE_ENCOUNTERS, _T( "Randomize Random Encounters" ), wxDefaultPosition, wxDefaultSize, 0 );
     randomizeEncountersCheckbox->SetToolTip( "If checked, random encounters will be randomized." );
 
@@ -343,6 +381,9 @@ struct enemy_options_panel_t : public wxPanel
     sizer->Add( randomizeEnemyBribesCheckbox, 0, wxALIGN_LEFT | wxLEFT | wxRIGHT | wxTOP, FromDIP( 5 ) );
     sizer->Add( randomizeEnemyGearDropsCheckbox, 0, wxALIGN_LEFT | wxLEFT | wxRIGHT | wxTOP, FromDIP( 5 ) );
     sizer->Add( randomizeEnemyElementalAffinitiesCheckbox, 0, wxALIGN_LEFT | wxLEFT | wxRIGHT | wxTOP, FromDIP( 5 ) );
+    sizer->Add( randomizeEnemyAbilitiesCheckbox, 0, wxALIGN_LEFT | wxLEFT | wxRIGHT | wxTOP, FromDIP( 5 ) );
+    sizer->Add( enemiesUseItemsCheckbox, 0, wxALIGN_LEFT | wxLEFT | wxRIGHT | wxTOP, FromDIP( 5 ) );
+    sizer->Add( enemiesSummonCheckbox, 0, wxALIGN_LEFT | wxLEFT | wxRIGHT | wxTOP, FromDIP( 5 ) );
     sizer->Add( randomizeEncountersCheckbox, 0, wxALIGN_LEFT | wxLEFT | wxRIGHT | wxTOP, FromDIP( 5 ) );
 
     sizer->InsertSpacer( sizer->GetItemCount(), FromDIP( 10 ) );

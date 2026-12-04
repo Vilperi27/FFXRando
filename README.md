@@ -2,13 +2,18 @@
 Randomizer for many elements of the game Final Fantasy 10
 
 # How to use
-1. Extract your Final Fantasy X game files from FFX_Data.vbf utilizing the VBF Browser application (can be found on Nexus Mods, under Final Fantasy 12 mods)
-2. Place extracted files into the input folder. Currently the only directory that is needed is ffx_ps2.
-3. Run the executeable, chose your options and hit Randomize.
-4. import the files back into the game using the VBF Browser **OR**
-5. If utilizing the the FFX/X2 External File Loader mod, you can place the ffx_ps2 directory from the "output" folder into the `/data/mods/` folder in your games directory. **OR**
-6. If utilizing the Fahrenheit Mod Loarder, you can place the FFXRando directory (loacted in the "output" folder) into the `/fahrenheit/modules` folder. Dont forget to edit your loadorder file to include "FFXRando"!
-7. Play and have fun... hopefully.
+1. Close the game, then run the executable. On first start, select `FFX_Data.vbf` from your game's `data` folder. FFXRando reads the game files it needs straight from it.
+2. Choose your options, keep "Install into game VBF" checked, and hit Randomize. The result is written directly into `FFX_Data.vbf`.
+3. Play and have fun... hopefully.
+
+FFXRando keeps a small backup (`FFX_Data.vbf.ffxrando-backup`) next to the VBF. Each Randomize replaces the previous run, and "Restore original VBF" removes FFXRando's changes. Verifying the game files in Steam also restores the original. After a game update, verify the files in Steam and delete the backup before randomizing again.
+
+## Using a mod loader instead
+Uncheck "Install into game VBF" and hit Randomize. Then:
+- For the FFX/X2 External File Loader mod, place the ffx_ps2 directory from the "output" folder into the `/data/mods/` folder in your games directory. **OR**
+- For the Fahrenheit Mod Loader, place the FFXRando directory (located in the "output" folder) into the `/fahrenheit/modules` folder. Dont forget to edit your loadorder file to include "FFXRando"!
+
+If no VBF has been selected and an extracted `ffx_ps2` folder is already in the input folder, FFXRando uses that folder instead.
 
 # Currently Supports
 1. Field Item Randomization
@@ -23,9 +28,9 @@ Randomizer for many elements of the game Final Fantasy 10
 10. Random Encounter Randomization
 11. Gear customization item Randomization
 12. Aeon Stat increase/ability learning item randomization
-
-# Maybe Future Additions
-1. Enemy Ability randomization??
+13. Enemy Ability randomization (experimental)
+14. Enemies using random items on random targets (experimental)
+15. Enemies summoning aeons: Valefor, Ifrit, Ixion, Shiva, Bahamut, Anima, Yojimbo or the Magus Sisters (experimental)
 
 # How to Build
 **Currently only supports MSVC compilation**

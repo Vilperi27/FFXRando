@@ -1,5 +1,6 @@
 #include "GUI.hpp"
 #include "Data.hpp"
+#include "GameFiles.hpp"
 
 bool gui_t::OnInit()
 {
@@ -73,6 +74,9 @@ void frame_t::initialize()
 
   Bind( wxEVT_CHECKBOX, &frame_t::onRandomizeStartingOverdriveMode, this, ID_RANDOMIZE_STARTING_OVERDRIVE_MODE );
   Bind( wxEVT_CHECKBOX, &frame_t::onRandomizeEnemyElementalAffinities, this, ID_RANDOMIZE_ENEMY_ELEMENTAl_AFFINITIES );
+  Bind( wxEVT_CHECKBOX, &frame_t::onRandomizeEnemyAbilities, this, ID_RANDOMIZE_ENEMY_ABILITIES );
+  Bind( wxEVT_CHECKBOX, &frame_t::onEnemiesUseItems, this, ID_ENEMIES_USE_ITEMS );
+  Bind( wxEVT_CHECKBOX, &frame_t::onEnemiesSummon, this, ID_ENEMIES_SUMMON );
   Bind( wxEVT_CHECKBOX, &frame_t::onRandomizeEncounters, this, ID_RANDOMIZE_ENCOUNTERS );
 
   Bind( wxEVT_CHECKBOX, &frame_t::onRemoveSphereGridLocks, this, ID_REMOVE_LOCKS );
@@ -121,6 +125,7 @@ void frame_t::initialize()
   main_vertical_sizer->Add( header_text, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
   main_vertical_sizer->Add( seed_header_text, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
   main_vertical_sizer->Add( seed_text, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
+  main_vertical_sizer->Add( createVbfControls(), 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
   main_vertical_sizer->Add( extra_text, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
   main_vertical_sizer->Add( header_panel, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
   main_vertical_sizer->Add( notebook, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
@@ -159,6 +164,9 @@ void frame_t::onRandomize( wxCommandEvent& event )
                                 poison_is_deadly,
                                 randomize_starting_overdrive_mode,
                                 randomize_enemy_elemental_affinities,
+                                randomize_enemy_abilities,
+                                enemies_use_items,
+                                enemies_summon,
                                 randomize_encounters,
                                 shuffle_sphere_grid,
                                 randomize_sphere_grid_true,
@@ -181,7 +189,107 @@ void frame_t::onRandomize( wxCommandEvent& event )
                                 fahrenheit );
 
   randomizer = new randomizer_t( *options, dp );
-  wxLogMessage( "Finished Randomizing" );
+
+  if (!install_into_vbf)
+  {
+    wxLogMessage( "Finished Randomizing" );
+    return;
+  }
+
+  std::string vbf_path = vbf_path_text->GetValue().ToStdString();
+  try
+  {
+    vbf::install( vbf_path, collectOutputFiles() );
+    wxLogMessage( "Finished Randomizing and installed into %s", vbf_path );
+  }
+  catch (const std::exception& e)
+  {
+    wxLogError( "Randomized, but installing into the game failed:\n%s\n\nThe randomized files are still in the output folder.", e.what() );
+  }
+}
+
+wxBoxSizer* frame_t::createVbfControls()
+{
+  std::string saved_path = loadVbfPathSetting();
+  install_into_vbf = !saved_path.empty();
+
+  vbf_path_text = new wxTextCtrl( this, wxID_ANY, saved_path, wxDefaultPosition, wxSize( FromDIP( 420 ), -1 ), wxTE_READONLY );
+  vbf_path_text->SetToolTip( "The game's FFX_Data.vbf, found in the game's data folder." );
+  wxButton* browse_button = new wxButton( this, ID_VBF_BROWSE, _T( "Browse..." ) );
+
+  install_into_vbf_checkbox = new wxCheckBox( this, ID_INSTALL_INTO_VBF, _T( "Install into game VBF" ) );
+  install_into_vbf_checkbox->SetValue( install_into_vbf );
+  install_into_vbf_checkbox->SetToolTip( "If checked, Randomize writes the result straight into FFX_Data.vbf, so no mod loader is needed.\n"
+                                         "FFXRando keeps a small backup next to the VBF, and each run replaces the previous one." );
+  wxButton* restore_button = new wxButton( this, ID_RESTORE_VBF, _T( "Restore original VBF" ) );
+  restore_button->SetToolTip( "Removes FFXRando's changes from FFX_Data.vbf." );
+
+  Bind( wxEVT_BUTTON, &frame_t::onBrowseVbf, this, ID_VBF_BROWSE );
+  Bind( wxEVT_CHECKBOX, &frame_t::onInstallIntoVbf, this, ID_INSTALL_INTO_VBF );
+  Bind( wxEVT_BUTTON, &frame_t::onRestoreVbf, this, ID_RESTORE_VBF );
+
+  wxBoxSizer* path_row = new wxBoxSizer( wxHORIZONTAL );
+  path_row->Add( new wxStaticText( this, wxID_ANY, _T( "Game VBF:" ) ), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 5 ) );
+  path_row->Add( vbf_path_text, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 5 ) );
+  path_row->Add( browse_button, 0, wxALIGN_CENTER_VERTICAL );
+
+  wxBoxSizer* action_row = new wxBoxSizer( wxHORIZONTAL );
+  action_row->Add( install_into_vbf_checkbox, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 15 ) );
+  action_row->Add( restore_button, 0, wxALIGN_CENTER_VERTICAL );
+
+  wxBoxSizer* column = new wxBoxSizer( wxVERTICAL );
+  column->Add( path_row, 0, wxALIGN_CENTER );
+  column->Add( action_row, 0, wxALIGN_CENTER | wxTOP, FromDIP( 5 ) );
+  return column;
+}
+
+void frame_t::onBrowseVbf( wxCommandEvent& event )
+{
+  wxFileDialog dialog( this, "Select FFX_Data.vbf from your game's data folder", "", "FFX_Data.vbf",
+                       "FFX_Data.vbf|FFX_Data.vbf|VBF archives (*.vbf)|*.vbf", wxFD_OPEN | wxFD_FILE_MUST_EXIST );
+  if (dialog.ShowModal() != wxID_OK)
+    return;
+
+  std::string path = dialog.GetPath().ToStdString();
+  vbf_path_text->SetValue( path );
+  saveVbfPathSetting( path );
+  install_into_vbf = true;
+  install_into_vbf_checkbox->SetValue( true );
+  wxLogMessage( "Restart FFXRando to load the game data from %s.", path );
+}
+
+void frame_t::onInstallIntoVbf( wxCommandEvent& event )
+{
+  install_into_vbf = !install_into_vbf;
+  if (install_into_vbf && vbf_path_text->GetValue().IsEmpty())
+  {
+    wxLogWarning( "Choose the game's FFX_Data.vbf with Browse... first." );
+    install_into_vbf = false;
+    install_into_vbf_checkbox->SetValue( false );
+  }
+  printf( "Install into VBF: %d\n", install_into_vbf );
+}
+
+void frame_t::onRestoreVbf( wxCommandEvent& event )
+{
+  std::string vbf_path = vbf_path_text->GetValue().ToStdString();
+  if (vbf_path.empty())
+  {
+    wxLogWarning( "Choose the game's FFX_Data.vbf with Browse... first." );
+    return;
+  }
+
+  try
+  {
+    if (vbf::restore( vbf_path ))
+      wxLogMessage( "Restored the original %s.", vbf_path );
+    else
+      wxLogMessage( "FFXRando has not modified %s, so there is nothing to restore.", vbf_path );
+  }
+  catch (const std::exception& e)
+  {
+    wxLogError( "Could not restore the VBF:\n%s", e.what() );
+  }
 }
 
 void frame_t::onPoisonIsDeadly( wxCommandEvent& event )
@@ -407,6 +515,24 @@ void frame_t::onRandomizeEnemyElementalAffinities( wxCommandEvent& event )
 {
   randomize_enemy_elemental_affinities = !randomize_enemy_elemental_affinities;
   printf( "Randomize Enemy Elemental Affinities: %d\n", randomize_enemy_elemental_affinities );
+}
+
+void frame_t::onRandomizeEnemyAbilities( wxCommandEvent& event )
+{
+  randomize_enemy_abilities = !randomize_enemy_abilities;
+  printf( "Randomize Enemy Abilities: %d\n", randomize_enemy_abilities );
+}
+
+void frame_t::onEnemiesUseItems( wxCommandEvent& event )
+{
+  enemies_use_items = !enemies_use_items;
+  printf( "Enemies Use Items: %d\n", enemies_use_items );
+}
+
+void frame_t::onEnemiesSummon( wxCommandEvent& event )
+{
+  enemies_summon = !enemies_summon;
+  printf( "Enemies Summon: %d\n", enemies_summon );
 }
 
 void frame_t::onRandomizeEncounters( wxCommandEvent& event )
