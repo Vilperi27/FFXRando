@@ -58,10 +58,11 @@ namespace
     uint16_t death_animation;
     std::array<own_battle_t, 2> own_battles;
   };
+  // Valefor's is Energy Blast, because Energy Ray crashes the game when Yuna is not in the battle.
   // Yojimbo's overdrive is the party-wide Wakizashi, because Zanmato always deals 10000.
   // Anima is weaker during its overdrive because Oblivion hits 16 times with its strength.
   constexpr std::array<aeon_t, 7> AEONS{ {
-    { MON_VALFOR_02, 8, 0x408B, 0x30CB, 0x60D3, 0x60D5, 100, 100, DEATH_ANIMATION_FIEND, { { NO_BATTLE, NO_BATTLE } } },
+    { MON_VALFOR_02, 8, 0x408B, 0x30CB, 0x60D3, 0x60D4, 100, 100, DEATH_ANIMATION_FIEND, { { NO_BATTLE, NO_BATTLE } } },
     { MON_IFRIT_02, 9, 0x408C, 0x30CF, 0x60D6, 0x60D7, 100, 100, KEEP_DEATH_ANIMATION, { { { "kino04_40", 0xE0, 40 }, NO_BATTLE } } },
     { MON_IXION_01, 10, 0x408E, 0x30D2, 0x60D8, 0x60D9, 100, 100, KEEP_DEATH_ANIMATION, { { { "genk00_40", 0xF5, 40 }, { "lmyt01_02", 0x1BE, 2 } } } },
     { MON_SHIVA_01, 11, 0x408D, 0x30D5, 0x60DA, 0x60DB, 100, 100, KEEP_DEATH_ANIMATION, { { { "lmyt01_03", 0x1BE, 3 }, { "nagi00_40", 0x1A9, 40 } } } },
@@ -99,6 +100,7 @@ namespace
   constexpr uint16_t FUNC_READ_PROPERTY = 0x700F;
   constexpr uint16_t FUNC_WRITE_PROPERTY = 0x7018;
   constexpr uint16_t FUNC_SET_NAME_TO_CHARACTER = 0x7091;
+  constexpr uint16_t FUNC_SET_SUMMONER = 0x70D5;
   constexpr uint16_t PROP_HP = 0x00;
   constexpr uint16_t PROP_MAX_HP = 0x02;
   constexpr uint16_t PROP_STRENGTH = 0x09;
@@ -501,6 +503,9 @@ namespace
       a.jumpUnlessChance( OVERDRIVE_CHANCE_PERCENT, "no_overdrive" );
       if (weaker_overdrive)
         emitStrength( a, BTL_CHR_SELF, config.overdrive_strength_percent );
+      // Some overdrives animate the summoner and crash without one. Unset, it is Tidus.
+      a.pushInt( BTL_CHR_FRONTLINE );
+      a.call( FUNC_SET_SUMMONER, false );
       a.performCommand( BTL_CHR_FRONTLINE, config.overdrive );
       a.ret();
       a.label( "no_overdrive" );
