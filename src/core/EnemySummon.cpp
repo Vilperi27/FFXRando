@@ -14,8 +14,8 @@
 // Every change is code appended to the monster's script. Summoners run their own turn and death
 // handlers afterwards; aeons behave as before in their own battles.
 //
-// Necromancy prototype: in one Besaid battle a Dinonix waits hidden in slot 7. If the player has
-// captured one for the Monster Arena, the party can call it with Move; it then stands beside the
+// Necromancy prototype: in one Kilika Woods battle a Dinonix waits hidden in slot 7. If the player has
+// captured one for the Monster Arena, the party can use Call on it; it then stands beside the
 // party, faces the enemies and attacks them. The last enemy to die takes it along, so the battle
 // can end.
 
@@ -86,16 +86,19 @@ namespace
   // Overdrives with no effect for underwater battles, where the game would crash, and their land effect.
   constexpr std::array<std::pair<uint16_t, uint16_t>, 2> LAND_OVERDRIVE_EFFECTS{ { { 0x60DF, 154 }, { 0x60E6, 515 } } };
 
-  // Besaid maps start at 0x41, so bsil05 is map 0x46.
-  constexpr own_battle_t ALLY_BATTLE{ "bsil05_00", 0x46, 0 };
+  // Killer Bee and Yellow Element; Kilika Woods maps start at 0x83.
+  constexpr own_battle_t ALLY_BATTLE{ "klyt00_03", 0x83, 3 };
   constexpr uint16_t ALLY_MONSTER = MON_LIZARD_01;
   constexpr uint16_t ALLY_ATTACK = 0x4000;
   constexpr uint16_t ALLY_SKILL = 0x40A0;
   constexpr uint16_t ALLY_SKILL_CHANCE_PERCENT = 30;
   constexpr uint16_t ALLY_TARGET_CHANCE_PERCENT = 50;
   constexpr int16_t ALLY_FACING_OFFSET = -90;
-  // Move stands in for a Call command: the Sin fin battle's Circles are targetable only by it.
-  constexpr uint16_t ALLY_CALL_COMMAND = 0x3103;
+  // Call is a copy of Move, which the Spectral Keeper's Circles react to, in the first spare
+  // command record ("Extra 24"); the other spare records give up their text for its name and help.
+  constexpr uint16_t MOVE_COMMAND = 0x3103;
+  constexpr uint16_t ALLY_CALL_COMMAND = 0x3130;
+  constexpr uint16_t LAST_SPARE_COMMAND = 0x313F;
   // Tidus to Rikku; Tros adds and removes its commands by these indices.
   constexpr uint16_t PARTY_CHARACTER_COUNT = 7;
 
@@ -128,6 +131,11 @@ namespace
   constexpr uint16_t BTL_CHR_PARTY_FIRST = 0xFFFA;
   // Monster Arena captures by arena index, from the save data.
   constexpr uint16_t FUNC_GET_ARENA_CAPTURES = 0x01AC;
+  constexpr uint16_t FUNC_INCREMENT_ARENA_CAPTURES = 0x01AD;
+  // The Arena holds at most this many of each fiend.
+  constexpr uint16_t MAX_ARENA_CAPTURES = 10;
+  // Set when a Capture weapon took the kill, which the game counts itself.
+  constexpr uint16_t PROP_WAS_CAPTURED = 0x156;
   constexpr uint16_t FUNC_ADD_COMMAND = 0x7037;
   constexpr uint16_t FUNC_REMOVE_COMMAND = 0x7038;
   // The command that hit this actor.
@@ -746,7 +754,8 @@ namespace
 
   // In the ally battle a captured monster waits hidden until the party calls it, then fights the
   // other enemies and leaves once they are dead, without rewards. Never captured, it waits hidden
-  // and uncallable. Its counters and scenes are skipped there; elsewhere it behaves as usual.
+  // and uncallable. Its counters and scenes are skipped there; elsewhere it behaves as usual, but
+  // any kill captures it.
   script_extension_t buildAllyExtension( const enemy_data_t& ally, uint16_t arena_id )
   {
     handlers_t handlers = findHandlers( ally );
@@ -762,6 +771,7 @@ namespace
     a.labelAt( "own_turn", ally.functionAddress( worker, handlers.on_turn ) );
     a.labelAt( "own_hit", ally.functionAddress( worker, on_hit ) );
     a.labelAt( "own_targeted", ally.functionAddress( worker, on_targeted ) );
+    a.labelAt( "own_death", ally.functionAddress( worker, handlers.on_death ) );
 
     uint32_t start = a.address();
     emitIsBattle( a, ALLY_BATTLE );
@@ -826,8 +836,22 @@ namespace
     emitPartyCallCommand( a, FUNC_REMOVE_COMMAND );
     a.label( "targeted_done" );
     a.ret();
-    return finish( a, handlers,
-                   { { 0, start }, { handlers.on_turn, turn }, { on_hit, hit }, { on_targeted, targeted } } );
+
+    // Killed as an enemy, it counts as captured whatever the weapon. As the ally it never counts.
+    uint32_t death = a.address();
+    emitIsBattle( a, ALLY_BATTLE );
+    a.jumpIfTrue( "own_death" );
+    a.jumpUnless( BTL_CHR_SELF, PROP_WAS_CAPTURED, OPCODE_EQ, 0, "own_death" );
+    a.pushInt( arena_id );
+    a.call( FUNC_GET_ARENA_CAPTURES, true );
+    a.pushInt( MAX_ARENA_CAPTURES );
+    a.op( OPCODE_LT );
+    a.jumpIfFalse( "own_death" );
+    a.pushInt( arena_id );
+    a.call( FUNC_INCREMENT_ARENA_CAPTURES, false );
+    a.jump( "own_death" );
+    return finish( a, handlers, { { 0, start }, { handlers.on_turn, turn }, { on_hit, hit },
+                                  { on_targeted, targeted }, { handlers.on_death, death } } );
   }
 
   // In the ally battle, the last enemy to die takes the ally along. A dying enemy's HP is 0.
@@ -849,6 +873,167 @@ namespace
     a.writeProperty( AEON_BTL_CHR, PROP_HP, 0 );
     a.jump( "own_death" );
     return finish( a, handlers, { { handlers.on_death, death } } );
+  }
+
+  // A command record's text fields: an offset into the strings after the records, then a key the
+  // game keeps with it.
+  constexpr std::array<size_t, 4> COMMAND_TEXT_FIELDS{ 0x00, 0x04, 0x08, 0x0C };
+  constexpr size_t COMMAND_NAME_FIELD = 0x00;
+  constexpr size_t COMMAND_EMPTY_TEXT_FIELD = 0x04;
+  constexpr size_t COMMAND_HELP_FIELD = 0x08;
+
+  struct call_text_t
+  {
+    const char* name;
+    const char* help;
+  };
+
+  // Languages written in the Latin encoding; the others keep Move's text.
+  const std::map<std::string, call_text_t> CALL_TEXTS{
+    { "us", { "Call", "Call a captured fiend to fight beside you." } },
+    { "de", { "Rufen", "Ruft ein gefangenes Monster zu Hilfe." } },
+    { "fr", { "Appel", "Fait venir un monstre captif en renfort." } },
+    { "it", { "Chiama", "Chiama in aiuto un mostro catturato." } },
+    { "sp", { "Llamar", "Llama a un monstruo capturado en tu ayuda." } },
+  };
+
+  std::vector<char> encodeText( const std::string& text )
+  {
+    std::vector<char> bytes;
+    for (char c : text)
+    {
+      if (c >= '0' && c <= '9')
+        bytes.push_back( static_cast< char >( 0x30 + c - '0' ) );
+      else if (c >= 'A' && c <= 'Z')
+        bytes.push_back( static_cast< char >( 0x50 + c - 'A' ) );
+      else if (c >= 'a' && c <= 'z')
+        bytes.push_back( static_cast< char >( 0x70 + c - 'a' ) );
+      else if (c == ' ')
+        bytes.push_back( 0x3A );
+      else if (c == '.')
+        bytes.push_back( 0x48 );
+      else
+        throw std::runtime_error( std::string( "no game encoding for '" ) + c + "' in \"" + text + "\"" );
+    }
+    bytes.push_back( 0 );
+    return bytes;
+  }
+
+  struct kernel_layout_t
+  {
+    size_t records;
+    size_t record_size;
+    size_t count;
+    size_t strings;
+  };
+
+  kernel_layout_t kernelLayout( const std::vector<char>& bytes, const std::string& path )
+  {
+    if (bytes.size() < KERNEL_DATA_START_OFFSET + 4)
+      throw std::runtime_error( "could not read " + path );
+    kernel_layout_t layout{};
+    layout.records = bytes_mapper_t::read4Bytes( bytes, KERNEL_DATA_START_OFFSET );
+    layout.record_size = bytes_mapper_t::read2Bytes( bytes, KERNEL_RECORD_SIZE_OFFSET );
+    layout.count = bytes_mapper_t::read2Bytes( bytes, KERNEL_LAST_INDEX_OFFSET ) + size_t{ 1 };
+    layout.strings = layout.records + layout.count * layout.record_size;
+    if (layout.count <= LAST_SPARE_COMMAND - COMMAND_BASE_ID || layout.strings > bytes.size())
+      throw std::runtime_error( path + " has no spare command records" );
+    return layout;
+  }
+
+  size_t recordOffset( const kernel_layout_t& layout, uint16_t command )
+  {
+    return layout.records + ( command - COMMAND_BASE_ID ) * layout.record_size;
+  }
+
+  size_t textOffset( const std::vector<char>& bytes, const kernel_layout_t& layout, uint16_t command, size_t field )
+  {
+    return layout.strings + bytes_mapper_t::read2Bytes( bytes, recordOffset( layout, command ) + field );
+  }
+
+  // Where a text ends, past its terminator.
+  size_t textEnd( const std::vector<char>& bytes, size_t start, const std::string& path )
+  {
+    auto terminator = std::find( bytes.begin() + static_cast< std::ptrdiff_t >( start ), bytes.end(), 0 );
+    if (terminator == bytes.end())
+      throw std::runtime_error( path + " has an unterminated command text" );
+    return static_cast< size_t >( terminator - bytes.begin() ) + 1;
+  }
+
+  // The bytes holding the spare records' texts, which no other record may use.
+  std::pair<size_t, size_t> spareTextRange( const std::vector<char>& bytes, const kernel_layout_t& layout,
+                                            const std::string& path )
+  {
+    size_t first = bytes.size();
+    size_t last = 0;
+    for (uint16_t command = ALLY_CALL_COMMAND; command <= LAST_SPARE_COMMAND; command++)
+      for (size_t field : COMMAND_TEXT_FIELDS)
+      {
+        size_t start = textOffset( bytes, layout, command, field );
+        first = std::min( first, start );
+        last = std::max( last, textEnd( bytes, start, path ) );
+      }
+    for (size_t i = 0; i < layout.count; i++)
+    {
+      uint16_t command = static_cast< uint16_t >( COMMAND_BASE_ID + i );
+      if (command >= ALLY_CALL_COMMAND && command <= LAST_SPARE_COMMAND)
+        continue;
+      for (size_t field : COMMAND_TEXT_FIELDS)
+      {
+        size_t start = textOffset( bytes, layout, command, field );
+        if (start >= first && start < last)
+          throw std::runtime_error( path + " shares the spare command texts" );
+      }
+    }
+    return { first, last };
+  }
+
+  // Call copies Move. With text, the spare records' texts make room for its own name and help, and
+  // the other spare records show the empty text instead. The file keeps its size.
+  std::vector<char> withCallCommand( const std::vector<char>& bytes, const std::string& path, const call_text_t* text )
+  {
+    kernel_layout_t layout = kernelLayout( bytes, path );
+    size_t move = recordOffset( layout, MOVE_COMMAND );
+    size_t call = recordOffset( layout, ALLY_CALL_COMMAND );
+    std::vector<char> result = bytes;
+    std::copy( bytes.begin() + move, bytes.begin() + move + layout.record_size, result.begin() + call );
+    if (text == nullptr)
+      return result;
+
+    auto [first, last] = spareTextRange( bytes, layout, path );
+    std::vector<char> name = encodeText( text->name );
+    std::vector<char> help = encodeText( text->help );
+    if (name.size() + help.size() > last - first)
+      throw std::runtime_error( path + " has too little spare command text room for Call" );
+    uint16_t empty = bytes_mapper_t::read2Bytes( bytes, move + COMMAND_EMPTY_TEXT_FIELD );
+    for (uint16_t command = ALLY_CALL_COMMAND + 1; command <= LAST_SPARE_COMMAND; command++)
+      for (size_t field : COMMAND_TEXT_FIELDS)
+        bytes_mapper_t::write2Bytes( result, recordOffset( layout, command ) + field, empty );
+    std::fill( result.begin() + first, result.begin() + last, 0 );
+    std::copy( name.begin(), name.end(), result.begin() + first );
+    std::copy( help.begin(), help.end(), result.begin() + first + name.size() );
+    bytes_mapper_t::write2Bytes( result, call + COMMAND_NAME_FIELD, static_cast< int >( first - layout.strings ) );
+    bytes_mapper_t::write2Bytes( result, call + COMMAND_HELP_FIELD,
+                                 static_cast< int >( first + name.size() - layout.strings ) );
+    return result;
+  }
+
+  // command.bin with Call, by kernel folder: the base one and every language's.
+  std::map<std::string, std::vector<char>> callCommandFiles()
+  {
+    std::vector<std::pair<std::string, const call_text_t*>> folders{ { BATTLE_KERNEL_FOLDER, nullptr } };
+    for (const auto& [locale, folder] : LOCALIZATIONS)
+    {
+      auto text = CALL_TEXTS.find( locale );
+      folders.emplace_back( folder, text == CALL_TEXTS.end() ? nullptr : &text->second );
+    }
+    std::map<std::string, std::vector<char>> files;
+    for (const auto& [folder, text] : folders)
+    {
+      std::string path = INPUT_FOLDER + folder + "command.bin";
+      files[ folder ] = withCallCommand( bytes_mapper_t::fileToBytes( path ), path, text );
+    }
+    return files;
   }
 
   // Battles by monster ID, debug battles aside. The loaded encounter list only has random
@@ -1253,8 +1438,10 @@ void randomizer_t::addAlly()
     return;
   }
   std::map<uint16_t, script_extension_t> extensions;
+  std::map<std::string, std::vector<char>> command_files;
   try
   {
+    command_files = callCommandFiles();
     const enemy_data_t& ally = *data_pack.enemy_data.at( ALLY_MONSTER );
     extensions[ ALLY_MONSTER ] = buildAllyExtension( ally, ally.stats_data->arena_id );
     for (uint16_t id : ids)
@@ -1277,6 +1464,12 @@ void randomizer_t::addAlly()
   std::string folder = OUTPUT_FOLDER + prefix + BTL_FOLDER + encounter.name;
   std::filesystem::create_directories( folder );
   encounter.writeBytesToNewFile( encounter.bytes, folder + "/" + file );
+  for (const auto& [kernel_folder, bytes] : command_files)
+  {
+    std::string output = OUTPUT_FOLDER + prefix + kernel_folder;
+    std::filesystem::create_directories( output );
+    bytes_mapper_t::writeBytesToNewFile( bytes, output + "command.bin" );
+  }
   printf( "Encounter %s has monster %d as an ally\n", encounter.name.c_str(), ALLY_MONSTER );
 }
 

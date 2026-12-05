@@ -356,7 +356,7 @@ struct enemy_options_panel_t : public wxPanel
     enemiesSummonCheckbox = new wxCheckBox( this, ID_ENEMIES_SUMMON, _T( "Enemies Summon Aeons (Experimental)" ), wxDefaultPosition, wxDefaultSize, 0 );
     enemiesSummonCheckbox->SetToolTip( "If checked, some enemies can summon an aeon (Valefor, Ifrit, Ixion, Shiva, Bahamut, Anima, Yojimbo or the Magus Sisters).\nThe aeon replaces every enemy on the field and uses its own attacks and overdrive. When it dies, the enemies still alive come back.\n\nExperimental: may crash or soft-lock in some battles." );
     necromancyCheckbox = new wxCheckBox( this, ID_NECROMANCY, _T( "Necromancy (Experimental)" ), wxDefaultPosition, wxDefaultSize, 0 );
-    necromancyCheckbox->SetToolTip( "If checked, fiends you have captured for the Monster Arena can be called to your side in battle with Move, and fight the enemies.\nThey leave when the last enemy dies.\n\nPrototype: only a Dinonix, only in one Besaid road battle (Dingo and Water Flan).\nExperimental: may crash or soft-lock in some battles." );
+    necromancyCheckbox->SetToolTip( "If checked, fiends you have captured for the Monster Arena can be called to your side in battle with the Call command, and fight the enemies.\nThey leave when the last enemy dies.\nKilling such a fiend captures it, whatever the weapon.\n\nPrototype: only a Dinonix, called only in one Kilika Woods battle (Killer Bee and Yellow Element).\nExperimental: may crash or soft-lock in some battles." );
     randomizeEncountersCheckbox = new wxCheckBox( this, ID_RANDOMIZE_ENCOUNTERS, _T( "Randomize Random Encounters" ), wxDefaultPosition, wxDefaultSize, 0 );
     randomizeEncountersCheckbox->SetToolTip( "If checked, random encounters will be randomized." );
 
