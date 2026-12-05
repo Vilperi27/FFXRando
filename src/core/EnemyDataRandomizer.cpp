@@ -508,7 +508,7 @@ void randomizer_t::doEnemyRandomization()
 {
   if (!options_pack.randomize_enemy_drops && !options_pack.randomize_enemy_steals && !options_pack.randomize_enemy_bribes && !options_pack.randomize_enemy_gear_drops &&
        !options_pack.randomize_enemy_stats && !options_pack.randomize_enemy_stats_defensive && !options_pack.randomize_enemy_stats_shuffle &&
-       !options_pack.randomize_enemy_elemental_affinities && !options_pack.randomize_enemy_abilities && !options_pack.enemies_use_items && !options_pack.enemies_summon &&
+       !options_pack.randomize_enemy_elemental_affinities && !options_pack.randomize_enemy_abilities && !options_pack.enemies_use_items && !options_pack.enemies_summon && !options_pack.necromancy &&
        !options_pack.swap_random_stats && !options_pack.scale_encounter_stats)
     return;
 
@@ -523,8 +523,7 @@ void randomizer_t::doEnemyRandomization()
     populateMonsterCommandPools();
   if (options_pack.enemies_use_items)
     loadBattleItems();
-  if (options_pack.enemies_summon)
-    addEnemySummons();
+  addBattleScripts();
 
   for (auto& enemy : data_pack.enemy_data)
   {
@@ -576,8 +575,7 @@ void randomizer_t::doEnemyRandomization()
     if (options_pack.enemies_use_items)
       addEnemyItemUse( enemy.second );
     // Last, because it moves the chunks the edits above write into.
-    if (options_pack.enemies_summon)
-      applyScriptExtension( enemy.second );
+    applyScriptExtension( enemy.second );
 
     printf( "Reconstructing files for for monster %s\n", enemy.second->monster_id.c_str() );
     std::string pathstr = OUTPUT_FOLDER + prefix + MONSTER_FOLDER + "_m" + enemy.second->monster_id;

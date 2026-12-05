@@ -77,6 +77,7 @@ void frame_t::initialize()
   Bind( wxEVT_CHECKBOX, &frame_t::onRandomizeEnemyAbilities, this, ID_RANDOMIZE_ENEMY_ABILITIES );
   Bind( wxEVT_CHECKBOX, &frame_t::onEnemiesUseItems, this, ID_ENEMIES_USE_ITEMS );
   Bind( wxEVT_CHECKBOX, &frame_t::onEnemiesSummon, this, ID_ENEMIES_SUMMON );
+  Bind( wxEVT_CHECKBOX, &frame_t::onNecromancy, this, ID_NECROMANCY );
   Bind( wxEVT_CHECKBOX, &frame_t::onRandomizeEncounters, this, ID_RANDOMIZE_ENCOUNTERS );
 
   Bind( wxEVT_CHECKBOX, &frame_t::onRemoveSphereGridLocks, this, ID_REMOVE_LOCKS );
@@ -167,6 +168,7 @@ void frame_t::onRandomize( wxCommandEvent& event )
                                 randomize_enemy_abilities,
                                 enemies_use_items,
                                 enemies_summon,
+                                necromancy,
                                 randomize_encounters,
                                 shuffle_sphere_grid,
                                 randomize_sphere_grid_true,
@@ -538,6 +540,12 @@ void frame_t::onEnemiesSummon( wxCommandEvent& event )
 {
   enemies_summon = !enemies_summon;
   printf( "Enemies Summon: %d\n", enemies_summon );
+}
+
+void frame_t::onNecromancy( wxCommandEvent& event )
+{
+  necromancy = !necromancy;
+  printf( "Necromancy: %d\n", necromancy );
 }
 
 void frame_t::onRandomizeEncounters( wxCommandEvent& event )

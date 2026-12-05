@@ -35,6 +35,7 @@ enum
   ID_RANDOMIZE_ENEMY_ABILITIES,
   ID_ENEMIES_USE_ITEMS,
   ID_ENEMIES_SUMMON,
+  ID_NECROMANCY,
   ID_RANDOMIZE_ENCOUNTERS,
   ID_RANDOMIZE_ITEM_SHOPS,
   ID_RANDOMIZE_ITEM_SHOP_PRICES,
@@ -125,6 +126,7 @@ private:
   bool randomize_enemy_abilities;
   bool enemies_use_items;
   bool enemies_summon;
+  bool necromancy;
   bool randomize_encounters;
 
   bool shuffle_sphere_grid;
@@ -193,6 +195,7 @@ public:
     randomize_enemy_abilities( false ),
     enemies_use_items( false ),
     enemies_summon( false ),
+    necromancy( false ),
     randomize_encounters( false ),
     shuffle_sphere_grid( false ),
     randomize_sphere_grid_true( false ),
@@ -249,6 +252,7 @@ private:
   void onRandomizeEnemyAbilities( wxCommandEvent& event );
   void onEnemiesUseItems( wxCommandEvent& event );
   void onEnemiesSummon( wxCommandEvent& event );
+  void onNecromancy( wxCommandEvent& event );
 
   void onRandomizeItemShops( wxCommandEvent& event );
   void onRandomizeGearShops( wxCommandEvent& event );
@@ -318,6 +322,7 @@ struct enemy_options_panel_t : public wxPanel
   wxCheckBox* randomizeEnemyAbilitiesCheckbox;
   wxCheckBox* enemiesUseItemsCheckbox;
   wxCheckBox* enemiesSummonCheckbox;
+  wxCheckBox* necromancyCheckbox;
   wxCheckBox* randomizeEncountersCheckbox;
 
   enemy_options_panel_t( wxAuiNotebook* frame ) : wxPanel( frame, wxID_ANY, wxDefaultPosition, wxSize( 335, 350 ), wxBORDER_NONE),
@@ -330,6 +335,7 @@ struct enemy_options_panel_t : public wxPanel
     randomizeEnemyAbilitiesCheckbox( nullptr ),
     enemiesUseItemsCheckbox( nullptr ),
     enemiesSummonCheckbox( nullptr ),
+    necromancyCheckbox( nullptr ),
     randomizeEncountersCheckbox( nullptr )
   {
     wxBoxSizer* sizer = new wxBoxSizer( wxVERTICAL );
@@ -349,6 +355,8 @@ struct enemy_options_panel_t : public wxPanel
     enemiesUseItemsCheckbox->SetToolTip( "If checked, enemies with more than one attack get a random battle item as one of their actions.\nThey use it on a random target, which can be your party, their allies or themselves.\n\nExperimental: may crash or soft-lock in some battles." );
     enemiesSummonCheckbox = new wxCheckBox( this, ID_ENEMIES_SUMMON, _T( "Enemies Summon Aeons (Experimental)" ), wxDefaultPosition, wxDefaultSize, 0 );
     enemiesSummonCheckbox->SetToolTip( "If checked, some enemies can summon an aeon (Valefor, Ifrit, Ixion, Shiva, Bahamut, Anima, Yojimbo or the Magus Sisters).\nThe aeon replaces every enemy on the field and uses its own attacks and overdrive. When it dies, the enemies still alive come back.\n\nExperimental: may crash or soft-lock in some battles." );
+    necromancyCheckbox = new wxCheckBox( this, ID_NECROMANCY, _T( "Necromancy (Experimental)" ), wxDefaultPosition, wxDefaultSize, 0 );
+    necromancyCheckbox->SetToolTip( "If checked, fiends you have captured for the Monster Arena can be called to your side in battle with Move, and fight the enemies.\nThey leave when the last enemy dies.\n\nPrototype: only a Dinonix, only in one Besaid road battle (Dingo and Water Flan).\nExperimental: may crash or soft-lock in some battles." );
     randomizeEncountersCheckbox = new wxCheckBox( this, ID_RANDOMIZE_ENCOUNTERS, _T( "Randomize Random Encounters" ), wxDefaultPosition, wxDefaultSize, 0 );
     randomizeEncountersCheckbox->SetToolTip( "If checked, random encounters will be randomized." );
 
@@ -384,6 +392,7 @@ struct enemy_options_panel_t : public wxPanel
     sizer->Add( randomizeEnemyAbilitiesCheckbox, 0, wxALIGN_LEFT | wxLEFT | wxRIGHT | wxTOP, FromDIP( 5 ) );
     sizer->Add( enemiesUseItemsCheckbox, 0, wxALIGN_LEFT | wxLEFT | wxRIGHT | wxTOP, FromDIP( 5 ) );
     sizer->Add( enemiesSummonCheckbox, 0, wxALIGN_LEFT | wxLEFT | wxRIGHT | wxTOP, FromDIP( 5 ) );
+    sizer->Add( necromancyCheckbox, 0, wxALIGN_LEFT | wxLEFT | wxRIGHT | wxTOP, FromDIP( 5 ) );
     sizer->Add( randomizeEncountersCheckbox, 0, wxALIGN_LEFT | wxLEFT | wxRIGHT | wxTOP, FromDIP( 5 ) );
 
     sizer->InsertSpacer( sizer->GetItemCount(), FromDIP( 10 ) );

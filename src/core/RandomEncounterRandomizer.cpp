@@ -11,9 +11,7 @@ void randomizer_t::getRandomEncounterIDs()
         continue;
       if (std::find( random_monster_encounter_ids.begin(), random_monster_encounter_ids.end(), monster ) != random_monster_encounter_ids.end())
         continue;
-      enemy_data_t& enemy = *data_pack.enemy_data.at( monster );
-      enemy_stat_data_t& stats = *enemy.stats_data;
-      if (stats.arena_id != 255 && ( stats.arena_id != 0 || monster == 1 ))
+      if (isArenaFiend( monster ))
       {
         random_monster_encounter_ids.push_back( monster );
         continue;
@@ -32,6 +30,13 @@ void randomizer_t::getRandomEncounterIDs()
       }
     }
   }
+}
+
+// Only Raldo really has arena index 0; bosses like Tros keep it as a default.
+bool randomizer_t::isArenaFiend( uint16_t monster ) const
+{
+  uint16_t arena_id = data_pack.enemy_data.at( monster )->stats_data->arena_id;
+  return arena_id != 255 && ( arena_id != 0 || monster == MON_KOURA_01 );
 }
 
 void randomizer_t::adjustStats()

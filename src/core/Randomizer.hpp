@@ -325,13 +325,16 @@ public:
   void writeFileSizeTable();
   void changeFileSize( const std::string& file, size_t size );
   bool makeRoomForSummon( encounter_file_t& encounter, size_t present, size_t summon_size );
+  void addAlly();
   void addEnemySummons();
+  void addBattleScripts();
   void applyScriptExtension( enemy_data_t* enemy );
   void restoreOriginalEnemies();
   void doEnemyRandomization();
 
   // Random Encounters
   void getRandomEncounterIDs();
+  bool isArenaFiend( uint16_t monster ) const;
   void adjustStats();
   void randomizeEncounters( encounter_file_t& encounter );
   void doRandomEcnounterRandomization();

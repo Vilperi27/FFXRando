@@ -575,6 +575,7 @@ struct ai_worker_t
 static constexpr uint8_t BATTLE_SLOT_MONSTER_AI = 0x3D;
 static constexpr uint16_t NO_FUNCTION = 0xFFFF;
 static constexpr size_t TAG_ON_TURN = 0;
+static constexpr size_t TAG_ON_TARGETED = 2;
 static constexpr size_t TAG_ON_HIT = 3;
 static constexpr size_t TAG_ON_DEATH = 4;
 
@@ -1642,6 +1643,7 @@ struct options_pack_t
   bool randomize_enemy_abilities;
   bool enemies_use_items;
   bool enemies_summon;
+  bool necromancy;
   bool randomize_encounters;
 
   bool shuffle_sphere_grid;
@@ -1699,6 +1701,7 @@ struct options_pack_t
       randomize_enemy_abilities( false ),
       enemies_use_items( false ),
       enemies_summon( false ),
+      necromancy( false ),
       randomize_encounters( false ),
       shuffle_sphere_grid( false ),
       randomize_sphere_grid_true( false ),
@@ -1751,6 +1754,7 @@ struct options_pack_t
     bool randomize_enemy_abilities,
     bool enemies_use_items,
     bool enemies_summon,
+    bool necromancy,
     bool randomize_encounters,
     bool shuffle_sphere_grid,
     bool randomize_sphere_grid_true,
@@ -1801,6 +1805,7 @@ struct options_pack_t
     randomize_enemy_abilities( randomize_enemy_abilities ),
     enemies_use_items( enemies_use_items ),
     enemies_summon( enemies_summon ),
+    necromancy( necromancy ),
     randomize_encounters( randomize_encounters ),
     shuffle_sphere_grid( shuffle_sphere_grid ),
     randomize_sphere_grid_true( randomize_sphere_grid_true ),
