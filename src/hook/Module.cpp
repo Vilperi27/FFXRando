@@ -1,4 +1,5 @@
 // FFXRando's game module, loaded by ffgriever's FF10 module loader from <game>/modules.
+#include "ArenaScale.hpp"
 #include "BattleFrame.hpp"
 #include "CallMenu.hpp"
 #include "CameraSize.hpp"
@@ -7,7 +8,6 @@
 #include "Game.hpp"
 #include "Log.hpp"
 #include "MonsterLoad.hpp"
-#include "NearCulling.hpp"
 #include "PartyFacing.hpp"
 #include <windows.h>
 #include <array>
@@ -42,7 +42,7 @@ namespace
       installCallMenu( modules.parent_path() );
       installPartyFacing();
       installEnemyTargets();
-      installNearCulling();
+      installArenaScale();
       installCameraSize();
     }
     catch (const std::exception& e)

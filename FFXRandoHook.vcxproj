@@ -76,7 +76,7 @@
     <ClCompile Include="src\hook\CallMenu.cpp" />
     <ClCompile Include="src\hook\CameraSize.cpp" />
     <ClCompile Include="src\hook\MonsterText.cpp" />
-    <ClCompile Include="src\hook\NearCulling.cpp" />
+    <ClCompile Include="src\hook\ArenaScale.cpp" />
     <ClCompile Include="src\hook\CrashTrace.cpp" />
     <ClCompile Include="src\hook\Game.cpp" />
     <ClCompile Include="src\hook\Log.cpp" />
@@ -92,7 +92,7 @@
     <ClInclude Include="src\hook\CallMenu.hpp" />
     <ClInclude Include="src\hook\CameraSize.hpp" />
     <ClInclude Include="src\hook\MonsterText.hpp" />
-    <ClInclude Include="src\hook\NearCulling.hpp" />
+    <ClInclude Include="src\hook\ArenaScale.hpp" />
     <ClInclude Include="src\hook\CrashTrace.hpp" />
     <ClInclude Include="src\hook\Game.hpp" />
     <ClInclude Include="src\hook\Log.hpp" />
