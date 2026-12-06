@@ -248,15 +248,21 @@ namespace
     return -1;
   }
 
+  // The monster a slot holds, or none for a battle that is still loading.
+  uint16_t heldMonster( int slot )
+  {
+    const uint8_t* actor = monsterActor( slot );
+    if (actor == nullptr)
+      return EMPTY_MONSTER;
+    return *reinterpret_cast<const uint16_t*>( actor + ACTOR_MONSTER );
+  }
+
   // The waiting slot for a fiend: one that holds it already, else the first waiting one, else -1.
   int waitingSlotFor( uint16_t monster )
   {
     for (int slot = FIRST_ALLY_SLOT; slot < MONSTER_SLOTS; slot++)
-    {
-      uint16_t held = *reinterpret_cast<const uint16_t*>( monsterActor( slot ) + ACTOR_MONSTER );
-      if (isWaitingAlly( slot ) && held == MONSTER_ID_BASE + monster)
+      if (isWaitingAlly( slot ) && heldMonster( slot ) == MONSTER_ID_BASE + monster)
         return slot;
-    }
     return firstWaitingSlot();
   }
 
@@ -268,7 +274,7 @@ namespace
     int target = waitingSlotFor( monster );
     for (int slot = 0; slot < MONSTER_SLOTS; slot++)
     {
-      uint16_t held = *reinterpret_cast<const uint16_t*>( monsterActor( slot ) + ACTOR_MONSTER );
+      uint16_t held = heldMonster( slot );
       bool loaded = held != EMPTY_MONSTER && held >= MONSTER_ID_BASE;
       if (slot != target && loaded && fp_texture_monsters.count( held - MONSTER_ID_BASE ) > 0)
         return true;
@@ -327,10 +333,10 @@ namespace
       return;
     }
     makeAllyCallable( slot );
-    uint16_t waiting = *reinterpret_cast<const uint16_t*>( monsterActor( slot ) + ACTOR_MONSTER );
+    uint16_t waiting = heldMonster( slot );
     bool loads = waiting == MONSTER_ID_BASE + call.monster || loadMonster( slot, call.monster );
     logLine( std::format( "call menu: chose fiend {:#x} for slot {} holding {:#x}{}", call.monster, slot, waiting,
-                          loads ? "" : ", busy loading another" ) );
+                          loads ? "" : ", but cannot load it now" ) );
   }
 
   // A fiend's entry counts as Call wherever the game or the ally script checks for Call.
@@ -470,7 +476,6 @@ void installCallMenu( const std::filesystem::path& game_folder )
     logLine( std::format( "call menu off: no fiend calls in {}", path.string() ) );
     return;
   }
-  original_submenu_list = detour( SUBMENU_LIST, SUBMENU_LIST_START, SUBMENU_LIST_START.size(), &submenuListHook );
   original_add_command = detour( ADD_COMMAND, ADD_COMMAND_START, ADD_COMMAND_START.size(), &addCommandHook );
   original_target_blocked =
     detour( TARGET_BLOCKED, TARGET_BLOCKED_START, TARGET_BLOCKED_START.size(), &targetBlockedHook );
@@ -482,6 +487,9 @@ void installCallMenu( const std::filesystem::path& game_folder )
     detour( SET_WINDOW_CALLBACKS, SET_WINDOW_START, SET_WINDOW_START.size(), &setWindowCallbacksHook );
   original_command_chosen =
     detour( COMMAND_CHOSEN, COMMAND_CHOSEN_START, COMMAND_CHOSEN_START.size(), &commandChosenHook );
+  // Last: it turns Call into a submenu, which needs the window hooks above to be in.
+  original_submenu_list =
+    detour( SUBMENU_LIST, SUBMENU_LIST_START, SUBMENU_LIST_START.size(), &submenuListHook );
   addBattleFrameHandler( &onBattleFrame );
   logLine( std::format( "call menu installed: {} fiend calls, {} fp texture monsters", fiend_calls.size(),
                         fp_texture_monsters.size() ) );
