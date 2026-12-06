@@ -1865,12 +1865,19 @@ bool randomizer_t::addAlliesTo( encounter_file_t& encounter, const std::vector<u
   std::vector<uint16_t> picks;
   while (picks.size() < ally_count)
   {
-    uint16_t pick = randomElement( allies );
-    bool enemy = std::find( ids.begin(), ids.end(), pick ) != ids.end();
-    bool fp_textures = fp_texture_monsters.count( pick ) > 0;
-    if (enemy || std::find( picks.begin(), picks.end(), pick ) != picks.end() || ( fp_textures && has_fp_textures ))
-      continue;
-    has_fp_textures = has_fp_textures || fp_textures;
+    std::vector<uint16_t> fitting;
+    for (uint16_t ally : allies)
+    {
+      bool enemy = std::find( ids.begin(), ids.end(), ally ) != ids.end();
+      bool picked = std::find( picks.begin(), picks.end(), ally ) != picks.end();
+      bool clashes = has_fp_textures && fp_texture_monsters.count( ally ) > 0;
+      if (!enemy && !picked && !clashes)
+        fitting.push_back( ally );
+    }
+    if (fitting.empty())
+      return false;
+    uint16_t pick = randomElement( fitting );
+    has_fp_textures = has_fp_textures || fp_texture_monsters.count( pick ) > 0;
     picks.push_back( pick );
   }
   std::vector<char> areas = encounter.chunks.at( ENCOUNTER_AREAS_CHUNK ).data;
