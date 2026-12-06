@@ -47,6 +47,15 @@ namespace
   constexpr size_t ACTOR_ENTRANCE = 0x43d;
   constexpr uint8_t ENTRANCE_DONE = 0;
   constexpr size_t ACTOR_ABSENT = 0x433;
+  // Set by a monster's own script or its entrance; the waiting fiend's would leave the new one flying.
+  constexpr size_t ACTOR_FLYING = 0x505;
+  // The flying height, and the home height that 0x7ab300(chr) works out from it; the model's y
+  // follows the home height each frame. Height mode 1, as chrs start, keeps the home height at 0.
+  constexpr size_t ACTOR_FLYING_HEIGHT = 0x538;
+  constexpr size_t ACTOR_HEIGHT_MODE = 0x50c;
+  constexpr uint8_t ON_THE_GROUND = 1;
+  constexpr size_t ACTOR_HOME_HEIGHT = 0x534;
+  constexpr uintptr_t UPDATE_HOME_HEIGHT = 0x7ab300;
 
   // Battle start registers each monster's animation section in group 1 (0x797a40), then 0x798390
   // builds animation record 3 from the group; battle end undoes it as below.
@@ -160,20 +169,32 @@ namespace
     logLine( std::format( "load: disposed model {:#x} object {:#x}, data result {}", old_model, object, result ) );
   }
 
-  // As battle end does for the monster that leaves; the file only once no other slot shares it.
+  // Whether another slot uses the file or the motion, whose data may be in the file.
+  bool sharedByAnotherSlot( int slot )
+  {
+    for (int other = 0; other < MONSTER_SLOTS; other++)
+    {
+      if (other == slot)
+        continue;
+      uint8_t* actor = actorOf( other );
+      if (field<void*>( actor, ACTOR_FILE ) == read_context.old_file ||
+          field<uint32_t>( actor, ACTOR_MOTION ) == read_context.old_motion)
+        return true;
+    }
+    return false;
+  }
+
+  // As battle end does for the monster that leaves, unless another slot still uses its data.
   void releaseOldData( int slot, uint8_t* actor )
   {
-    if (read_context.old_motion != 0 && field<uint8_t>( actor, ACTOR_KEEPS_DATA ) == 0)
+    bool shared = sharedByAnotherSlot( slot );
+    if (read_context.old_motion != 0 && !shared && field<uint8_t>( actor, ACTOR_KEEPS_DATA ) == 0)
     {
       gameFunction<int_of_two_t>( RELEASE_MOTION )( static_cast<int>( read_context.old_motion ),
                                                     field<int8_t>( actor, ACTOR_MOTION_SLOT ) );
       field<uint8_t>( actor, ACTOR_MOTION_LOADED ) = 0;
     }
     void* old_file = read_context.old_file;
-    bool shared = false;
-    for (int other = 0; other < MONSTER_SLOTS; other++)
-      if (other != slot && field<void*>( actorOf( other ), ACTOR_FILE ) == old_file)
-        shared = true;
     if (old_file != nullptr && !shared)
       gameFunction<free_t>( FREE_IN_POOL )( old_file, MONSTER_POOL );
     logLine( std::format( "load: released motion {:#x}, file {} ({})", read_context.old_motion, old_file,
@@ -311,7 +332,15 @@ namespace
     if (field<int>( actor, ACTOR_MODEL_OBJECT ) == 0)
       return;
     gameFunction<int_of_two_t>( RESET_ACTORS )( NO_WORKER, 1 << reset_chr );
-    logLine( std::format( "load: reset chr {:#x}, {}", reset_chr, describe( actor ) ) );
+    // Down to the ground, where the waiting fiend's script may have set it flying.
+    logLine( std::format( "load: reset chr {:#x}, {}, flying {} mode {} height {:.0f} home {:.0f}", reset_chr,
+                          describe( actor ), field<uint8_t>( actor, ACTOR_FLYING ),
+                          field<uint8_t>( actor, ACTOR_HEIGHT_MODE ), field<float>( actor, ACTOR_FLYING_HEIGHT ),
+                          field<float>( actor, ACTOR_HOME_HEIGHT ) ) );
+    field<uint8_t>( actor, ACTOR_FLYING ) = 0;
+    field<uint8_t>( actor, ACTOR_HEIGHT_MODE ) = ON_THE_GROUND;
+    field<float>( actor, ACTOR_FLYING_HEIGHT ) = 0.0f;
+    gameFunction<int_of_int_t>( UPDATE_HOME_HEIGHT )( reset_chr );
     reset_chr = -1;
   }
 

@@ -22,6 +22,10 @@ namespace
   constexpr uint32_t DUMPED_REQUEST_WORDS = 0x14;
   // Channel words: +0x3c from request +0x10, +0x3e entry from +0x12, +0x40 record from +0x14.
   constexpr uintptr_t CHANNEL_RECORD = 0x40;
+  // Battle chrs: 0x1f actors of 0xf90 bytes from [0x11334d4]; each starts with its model object.
+  constexpr uintptr_t ACTORS = 0x11334d4;
+  constexpr uint32_t ACTOR_COUNT = 0x1f;
+  constexpr uintptr_t ACTOR_SIZE = 0xf90;
 
   std::atomic<bool> logged = false;
 
@@ -58,10 +62,35 @@ namespace
     return text;
   }
 
+  // Outside FFX.exe: the module and offset, or the bare address when no module holds it.
   std::string codeAddress( uintptr_t live )
   {
     uintptr_t disassembled = disassembledAddress( live );
-    return disassembled != 0 ? std::format( "{:x}", disassembled ) : std::format( "?{:x}", live );
+    if (disassembled != 0)
+      return std::format( "{:x}", disassembled );
+    HMODULE module = nullptr;
+    char name[ MAX_PATH ] = {};
+    DWORD flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    if (!GetModuleHandleExA( flags, reinterpret_cast<LPCSTR>( live ), &module ) ||
+        GetModuleFileNameA( module, name, MAX_PATH ) == 0)
+      return std::format( "?{:x}", live );
+    std::string path = name;
+    return std::format( "{}+{:x}", path.substr( path.find_last_of( '\\' ) + 1 ),
+                        live - reinterpret_cast<uintptr_t>( module ) );
+  }
+
+  void logActorModels()
+  {
+    std::optional<uint32_t> actors = readWord( gameAddress( ACTORS ) );
+    if (!actors || *actors == 0)
+      return;
+    std::string text = "crash: chr models";
+    for (uint32_t chr = 0; chr < ACTOR_COUNT; chr++)
+    {
+      std::optional<uint32_t> model = readWord( *actors + chr * ACTOR_SIZE );
+      text += model ? std::format( " {:x}:{:x}", chr, *model ) : std::format( " {:x}:?", chr );
+    }
+    logLine( text );
   }
 
   void logFrames( uintptr_t ebp )
@@ -152,6 +181,7 @@ namespace
     if (disassembledAddress( eip ) == ANIMATION_LOOKUP_FAULT)
       logAnimationLookup( c.Ebp, c.Edi );
     logFrames( c.Ebp );
+    logActorModels();
     return EXCEPTION_CONTINUE_SEARCH;
   }
 }
