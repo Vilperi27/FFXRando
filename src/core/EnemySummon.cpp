@@ -744,21 +744,6 @@ namespace
     a.label( "no_waiting_aeon" );
   }
 
-  script_extension_t buildSummonerExtension( const enemy_data_t& summoner )
-  {
-    handlers_t handlers = findHandlers( summoner );
-    size_t worker = handlers.ai.worker;
-    script_assembler_t a = extensionAssembler( summoner, handlers );
-    a.labelAt( "own_turn", summoner.functionAddress( worker, handlers.on_turn ) );
-    a.labelAt( "own_death", summoner.functionAddress( worker, handlers.on_death ) );
-    uint32_t turn = a.address();
-    emitSummonerTurn( a, "own_turn" );
-    uint32_t death = a.address();
-    emitSummonerDeath( a );
-    a.jump( "own_death" );
-    return finish( a, handlers, { { handlers.on_turn, turn }, { handlers.on_death, death } } );
-  }
-
   // Uses the command on a living, targetable enemy, the summoned aeon included: each in slot order
   // gets a chance, then the first one. Enemies hidden by a summon are untargetable.
   void emitAllyAttack( script_assembler_t& a, uint16_t command )
@@ -1031,6 +1016,29 @@ namespace
       a.label( next );
     }
     a.label( "allies_stay" );
+  }
+
+  // A monster that is no fiend: it may summon, and may take the allies along when it dies last.
+  script_extension_t buildEnemyExtension( const enemy_data_t& enemy, bool summoner, bool takes_allies )
+  {
+    handlers_t handlers = findHandlers( enemy );
+    size_t worker = handlers.ai.worker;
+    script_assembler_t a = extensionAssembler( enemy, handlers );
+    a.labelAt( "own_turn", enemy.functionAddress( worker, handlers.on_turn ) );
+    a.labelAt( "own_death", enemy.functionAddress( worker, handlers.on_death ) );
+    std::vector<std::pair<size_t, uint32_t>> entries;
+    if (summoner)
+    {
+      entries.emplace_back( handlers.on_turn, a.address() );
+      emitSummonerTurn( a, "own_turn" );
+    }
+    entries.emplace_back( handlers.on_death, a.address() );
+    if (takes_allies)
+      emitAlliesLeave( a );
+    if (summoner)
+      emitSummonerDeath( a );
+    a.jump( "own_death" );
+    return finish( a, handlers, std::move( entries ) );
   }
 
   // Killed as an enemy, a fiend counts as captured whatever the weapon. A Capture weapon's kill is
@@ -1609,7 +1617,7 @@ std::set<uint16_t> randomizer_t::prepareSummoners()
       continue;
     try
     {
-      buildSummonerExtension( enemy );
+      buildEnemyExtension( enemy, true, false );
       summoners.insert( static_cast< uint16_t >( id ) );
       printf( "Monster %s can summon\n", enemy.monster_id.c_str() );
     }
@@ -1687,17 +1695,26 @@ void randomizer_t::addBattleScripts()
     summoners = prepareSummoners();
   }
   std::set<uint16_t> fiends;
+  std::set<uint16_t> bystanders;
   std::vector<uint16_t> allies;
   std::map<std::string, std::vector<char>> command_files;
-  bool necromancy = options_pack.necromancy && prepareAllies( summoners, fiends, allies, command_files );
+  bool necromancy =
+    options_pack.necromancy && prepareAllies( summoners, fiends, bystanders, allies, command_files );
+  std::set<uint16_t> leavers = fiends;
+  leavers.insert( bystanders.begin(), bystanders.end() );
 
   std::map<uint16_t, std::vector<uint32_t>> ally_battles;
+  std::set<uint16_t> used_bystanders;
   size_t battles = 0;
   for (encounter_file_t* encounter : data_pack.encounter_files)
   {
     size_t summon_size = addSummonTo( *encounter, summons, summoners );
-    if (necromancy && addAlliesTo( *encounter, allies, fiends, ally_battles, summon_size ))
-      battles++;
+    if (!necromancy || !addAlliesTo( *encounter, allies, leavers, ally_battles, summon_size ))
+      continue;
+    battles++;
+    for (uint16_t id : encounter->formation->monster_ids)
+      if (bystanders.count( id ) > 0)
+        used_bystanders.insert( id );
   }
   for (uint16_t monster : fiends)
   {
@@ -1705,9 +1722,12 @@ void randomizer_t::addBattleScripts()
     bool summoner = summoners.count( monster ) > 0;
     pending_script_extensions[ monster ] = buildFiendExtension( enemy, enemy.stats_data->arena_id, ally_battles[ monster ], summoner );
   }
-  for (uint16_t monster : summoners)
+  std::set<uint16_t> enemies = summoners;
+  enemies.insert( used_bystanders.begin(), used_bystanders.end() );
+  for (uint16_t monster : enemies)
     if (fiends.count( monster ) == 0)
-      pending_script_extensions[ monster ] = buildSummonerExtension( *data_pack.enemy_data.at( monster ) );
+      pending_script_extensions[ monster ] = buildEnemyExtension(
+        *data_pack.enemy_data.at( monster ), summoners.count( monster ) > 0, used_bystanders.count( monster ) > 0 );
   if (!necromancy)
     return;
   for (const auto& [kernel_folder, bytes] : command_files)
@@ -1793,15 +1813,29 @@ size_t randomizer_t::addSummonTo( encounter_file_t& encounter, const std::vector
 // Every capturable fiend gets a script that counts any kill as a capture; those whose scripts allow
 // it can also be allies. Trial builds tell which, before the battle lists are known.
 bool randomizer_t::prepareAllies( const std::set<uint16_t>& summoners, std::set<uint16_t>& fiends,
-                                  std::vector<uint16_t>& allies, std::map<std::string, std::vector<char>>& command_files )
+                                  std::set<uint16_t>& bystanders, std::vector<uint16_t>& allies, std::map<std::string, std::vector<char>>& command_files )
 {
   for (const auto& [id, enemy] : data_pack.enemy_data)
   {
     uint16_t monster = static_cast< uint16_t >( id );
-    if (!isArenaFiend( monster ) || !isAbilityRandomizable( *enemy ))
+    if (!isAbilityRandomizable( *enemy ))
       continue;
-    uint16_t arena_id = enemy->stats_data->arena_id;
     bool summoner = summoners.count( monster ) > 0;
+    // Random battle monsters that are no fiends, such as Mech Guard, only take the allies along.
+    if (!isArenaFiend( monster ))
+    {
+      try
+      {
+        buildEnemyExtension( *enemy, summoner, true );
+        bystanders.insert( monster );
+      }
+      catch (const std::exception& e)
+      {
+        std::cerr << "Monster " << monster << " keeps its battles without allies: " << e.what() << std::endl;
+      }
+      continue;
+    }
+    uint16_t arena_id = enemy->stats_data->arena_id;
     try
     {
       buildFiendExtension( *enemy, arena_id, { 0 }, summoner );
@@ -1841,11 +1875,11 @@ bool randomizer_t::prepareAllies( const std::set<uint16_t>& summoners, std::set<
   return true;
 }
 
-// Only battles of fiends with the script qualify: any of them may be the last to die, and must take
-// the allies along; a summon's aeon leaves no enemy behind. An ally is never one of the battle's
+// Only battles of leavers qualify, fiends or bystanders with the script: any of them may be the last
+// to die, and must take the allies along; a summon's aeon leaves no enemy behind. An ally is never one of the battle's
 // enemies, whose script would make it an ally too. A summon of summon_size fills the last ally slots.
 bool randomizer_t::addAlliesTo( encounter_file_t& encounter, const std::vector<uint16_t>& allies,
-                                const std::set<uint16_t>& fiends, std::map<uint16_t, std::vector<uint32_t>>& ally_battles,
+                                const std::set<uint16_t>& leavers, std::map<uint16_t, std::vector<uint32_t>>& ally_battles,
                                 size_t summon_size )
 {
   std::optional<uint32_t> battle = battleId( encounter.name );
@@ -1858,7 +1892,7 @@ bool randomizer_t::addAlliesTo( encounter_file_t& encounter, const std::vector<u
   {
     if (ids[ slot ] == EMPTY_FORMATION_SLOT)
       continue;
-    if (slot >= ALLY_FIRST_SLOT || fiends.count( ids[ slot ] ) == 0)
+    if (slot >= ALLY_FIRST_SLOT || leavers.count( ids[ slot ] ) == 0)
       return false;
     present++;
   }
