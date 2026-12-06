@@ -207,7 +207,12 @@ namespace
   void onBattleFrame( bool running )
   {
     int fiend = running ? fightingAllyChr() : -1;
-    if (fiend < 0 || modelOf( actorOf( fiend ) ) == nullptr)
+    if (fiend >= 0 && modelOf( actorOf( fiend ) ) == nullptr)
+      fiend = -1;
+    // The game's own shots already fit a fiend no taller than the monsters they were made for.
+    if (fiend >= 0 && gameFunction<chr_size_t>( CHR_CAMERA_HEIGHT )( fiend ) <= FITTING_HEIGHT)
+      fiend = -1;
+    if (fiend < 0)
     {
       pull_back = 1.0f;
       blend = 0.0f;
