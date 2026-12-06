@@ -173,6 +173,8 @@ namespace
   constexpr uint16_t PROP_VISIBLE_ON_CTB = 0x53;
   constexpr uint16_t PROP_VISIBLE = 0x54;
   constexpr uint16_t PROP_SHOW_OVERDRIVE_BAR = 0x89;
+  // Set on a monster that ran away, which keeps its HP (actor +0xDCD).
+  constexpr uint16_t PROP_ESCAPED = 0xAD;
   constexpr uint16_t PROP_SHOWN = 0xAE;
   constexpr uint16_t PROP_TURN_DELAY = 0xE8;
   // Hiding an enemy stops its turns and removes it from targeting, the turn order and view.
@@ -1007,15 +1009,19 @@ namespace
     return targeted;
   }
 
-  // The last enemy to die takes the allies along, so the battle can end. A dying enemy's HP is 0.
+  // The last enemy to die takes the allies along, so the battle can end. A dying enemy's HP is 0;
+  // one that ran away is gone too.
   void emitAlliesLeave( script_assembler_t& a )
   {
     for (uint16_t slot = BTL_CHR_FIRST_MONSTER; slot < ALLY_FIRST_BTL_CHR; slot++)
     {
+      std::string gone = "enemy_gone_" + std::to_string( slot );
+      a.jumpUnless( slot, PROP_ESCAPED, OPCODE_EQ, 0, gone );
       a.readProperty( slot, PROP_HP );
       a.pushInt( 0 );
       a.op( OPCODE_GT );
       a.jumpIfTrue( "allies_stay" );
+      a.label( gone );
     }
     for (uint16_t slot = ALLY_FIRST_BTL_CHR; slot <= AEON_BTL_CHR; slot++)
     {
