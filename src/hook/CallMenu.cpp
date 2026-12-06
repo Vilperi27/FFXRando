@@ -412,13 +412,74 @@ namespace
   // Offers Call at battle start and whenever the allies change: the script takes it away on a call.
   int last_ally_state = -1;
 
+  // A chr's HP as battle scripts read it (property 0), and their property setter:
+  // (self chr, property, target chr, value).
+  constexpr uintptr_t CHR_HP = 0x79add0;
+  constexpr uintptr_t SET_CHR_PROPERTY = 0x7b4b70;
+  constexpr int PROPERTY_HP = 0;
+  using chr_hp_t = int( __cdecl* )( int );
+  using set_chr_property_t = int( __cdecl* )( int, int, int, int );
+  // Set on a monster that ran away (property 0xad); it keeps its HP.
+  constexpr size_t ACTOR_ESCAPED = 0xdcd;
+  // Which monster slots had run away by the last frame.
+  std::array<bool, MONSTER_SLOTS> escaped{};
+
+  bool isMarkedAlly( const uint8_t* actor )
+  {
+    return *reinterpret_cast<const uint16_t*>( actor + ACTOR_ONLY_TARGETABLE_BY ) == CALL_COMMAND;
+  }
+
+  bool isAlive( int slot )
+  {
+    return gameFunction<chr_hp_t>( CHR_HP )( FIRST_MONSTER_CHR + slot ) > 0;
+  }
+
+  bool anyEnemyLeft()
+  {
+    for (int slot = 0; slot < MONSTER_SLOTS; slot++)
+    {
+      const uint8_t* actor = monsterActor( slot );
+      bool enemy = actor != nullptr && !isMarkedAlly( actor ) && actor[ ACTOR_ESCAPED ] == 0;
+      if (enemy && isAlive( slot ))
+        return true;
+    }
+    return false;
+  }
+
+  // The last enemy's death sends the allies away. A last enemy that runs away dies not, so its
+  // escape sends them as that death would have.
+  void sendAlliesAwayAfterLastEscape()
+  {
+    bool newly_escaped = false;
+    for (int slot = 0; slot < MONSTER_SLOTS; slot++)
+    {
+      const uint8_t* actor = monsterActor( slot );
+      bool now = actor != nullptr && !isMarkedAlly( actor ) && actor[ ACTOR_ESCAPED ] != 0;
+      newly_escaped = newly_escaped || ( now && !escaped[ slot ] );
+      escaped[ slot ] = now;
+    }
+    if (!newly_escaped || anyEnemyLeft())
+      return;
+    for (int slot = FIRST_ALLY_SLOT; slot < MONSTER_SLOTS; slot++)
+    {
+      const uint8_t* actor = monsterActor( slot );
+      if (actor == nullptr || !isMarkedAlly( actor ) || !isAlive( slot ))
+        continue;
+      int chr = FIRST_MONSTER_CHR + slot;
+      logLine( std::format( "call menu: the last enemy ran away; ally chr {:#x} leaves", chr ) );
+      gameFunction<set_chr_property_t>( SET_CHR_PROPERTY )( chr, PROPERTY_HP, chr, 0 );
+    }
+  }
+
   void onBattleFrame( bool running )
   {
     if (!running)
     {
       last_ally_state = -1;
+      escaped = {};
       return;
     }
+    sendAlliesAwayAfterLastEscape();
     int state = allyState();
     if (state != last_ally_state)
       offerCall();
