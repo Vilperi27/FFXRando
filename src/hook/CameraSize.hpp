@@ -1,5 +1,6 @@
 #pragma once
 
-// Battle cameras framing a group look from the biggest visible member's camera height and width
-// instead of the group's average, so a big monster is in view.
+// While a tall called fiend fights and the battle waits for a command, the battle camera shows a
+// wider view, turned so the fiend hides no one and fits in the frame. Attacks keep the
+// game's own camera.
 void installCameraSize();
