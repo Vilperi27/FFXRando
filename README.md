@@ -32,6 +32,22 @@ If no VBF has been selected and an extracted `ffx_ps2` folder is already in the 
 13. Enemy Ability randomization (experimental)
 14. Enemies using random items on random targets (experimental)
 15. Enemies summoning aeons: Valefor, Ifrit, Ixion, Shiva, Bahamut, Anima, Yojimbo or the Magus Sisters (experimental)
+16. Necromancy: call fiends you have captured to fight on your side (experimental, see below)
+
+## Necromancy
+Killing a fiend captures it for the Monster Arena, whatever the weapon. In each random battle three fiends, picked when you randomize, wait to be called with the new Call command. A called fiend fights the enemies and leaves when the last enemy dies.
+
+With the hook DLL installed, Call instead opens a list of the captured fiends that can fight as allies. The hook also:
+- loads the chosen fiend into the battle in place of a waiting one, with its own model, stats, abilities and name;
+- lets enemies attack the fiend, with single-target attacks and attacks on the whole party;
+- keeps the party facing the enemies rather than the fiend;
+- widens the battle camera and grows the arena around a fiend too tall for the game's camera shots.
+
+To install the hook:
+1. Install a module loader for the game that loads every DLL in the game's `modules` folder, such as ffgriever's FF10 module loader (`dinput8.dll` in the game's main folder).
+2. Copy `ffxrando-hook.dll` into the game's `modules` folder.
+
+The hook writes its log to `modules/ffxrando-hook.log`. Include that file when you report a crash.
 
 # How to Build
 **Currently only supports MSVC compilation**
@@ -40,6 +56,11 @@ If no VBF has been selected and an extracted `ffx_ps2` folder is already in the 
 3. If running from the command line, you may need to edit the project settings (vcxproj) to point to your wxWidgets directory.
 4. If running in Visual Studio, make sure you setup your wxwidgets.props file in the property manager.
 5. Compile the application and enjoy!
+
+The hook DLL is a separate 32-bit project, since FFX.exe is 32-bit. It does not use wxWidgets:
+```
+msbuild FFXRandoHook.vcxproj -p:Configuration=Release -p:Platform=Win32
+```
 
 ____
 **Big shoutout to the wonderful folks in the [Cid's Salvage Ship](https://discord.gg/vEu5wkjXGv) discord for answering all my questions and giving suggestions while i was making this.**
