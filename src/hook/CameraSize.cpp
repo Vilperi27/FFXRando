@@ -37,8 +37,8 @@ namespace
   constexpr uintptr_t BATTLE = 0x112a8d0;
   constexpr size_t BATTLE_INPUT_CUES = 0x1510;
   constexpr size_t BATTLE_ATTACK_CUES = 0x1511;
-  // How fast the wider view eases in and out, per frame. It eases out only once the game's eye has
-  // moved this far from where it waited, so a Defend or the gap between two turns keeps it.
+  // How fast the view eases in and out, per frame. It eases out only once the game's eye has moved
+  // this far from where it waited, so a Defend or the gap between two turns keeps it.
   constexpr float BLEND_STEP = 0.1f;
   constexpr float LEAVING_DISTANCE = 10.0f;
 
@@ -64,28 +64,29 @@ namespace
   constexpr size_t ACTOR_ONLY_TARGETABLE_BY = 0xdde;
   constexpr uint16_t ALLY_MARK = 0x3130;
 
-  // The eye turns around the look-at point in these steps, easing toward the turn that costs least.
-  // The turn is chosen over the first frames of each command view, then held.
-  constexpr float TURN_STEP = 0.1745f;
-  constexpr int TURN_STEPS = 5;
-  constexpr float TURN_EASING = 0.05f;
+  // The view is chosen over the first frames of each command view, then held; the shown view eases
+  // toward it.
   constexpr int DECIDING_FRAMES = 30;
+  constexpr float VIEW_EASING = 0.05f;
   // Half the view's width over its depth before widening, measured from screenshots, and how much
-  // of it the fiend may fill.
+  // of it the two largest may fill.
   constexpr float VIEW_HALF_WIDTH = 0.38f;
   constexpr float FRAME_MARGIN = 0.9f;
-  // A hidden chr is worth up to four steps of turning, a fiend partly out of the frame two: the game's
-  // own eye is inside the arena, and a far turn can put the eye in a wall.
-  constexpr float HIDDEN_COST = 1.7f;
-  constexpr float OUT_OF_FRAME_COST = 0.9f;
-  constexpr float STEP_COST = 0.4f;
+  // Closer than this, the two largest give no direction to look across.
+  constexpr float MIN_SPAN = 1.0f;
 
-  // An upright cylinder from its base up (towards negative y) by its height.
-  struct cylinder_t
+  struct body_t
   {
+    int chr;
     point_t base;
     float height;
     float radius;
+  };
+
+  struct view_t
+  {
+    point_t eye;
+    point_t target;
   };
 
   // Set each battle frame; the camera also runs outside battles, where there are no actors to ask.
@@ -95,10 +96,10 @@ namespace
   bool was_waiting = false;
   bool camera_left = false;
   point_t waiting_eye{};
-  cylinder_t fiend_body{};
-  std::vector<point_t> others;
-  float turn = 0.0f;
-  float chosen_turn = 0.0f;
+  std::vector<body_t> team;
+  std::vector<body_t> enemies;
+  view_t chosen{};
+  view_t shown{};
   int deciding_frames = 0;
 
   const uint8_t* actorOf( int chr )
@@ -136,20 +137,31 @@ namespace
     return actor != nullptr && modelOf( actor ) != nullptr && actor[ ACTOR_IN_BATTLE ] != 0;
   }
 
-  // The centers of the party on the field and the visible enemies.
-  void readOthers( int fiend )
+  body_t bodyOf( int chr )
   {
-    others.clear();
-    auto height_of = gameFunction<chr_size_t>( CHR_CAMERA_HEIGHT );
-    for (int chr = 0; chr < FIRST_MONSTER_CHR + MONSTER_CHRS; chr++)
-    {
-      bool shown = chr < FIRST_MONSTER_CHR ? isOnTheField( chr ) : isVisibleEnemy( chr, fiend );
-      if (!shown)
-        continue;
-      point_t center = positionOf( actorOf( chr ) );
-      center.y -= height_of( chr ) / 2.0f;
-      others.push_back( center );
-    }
+    float height = gameFunction<chr_size_t>( CHR_CAMERA_HEIGHT )( chr );
+    float radius = gameFunction<chr_size_t>( CHR_CAMERA_WIDTH )( chr ) / 2.0f;
+    return { chr, positionOf( actorOf( chr ) ), height, radius };
+  }
+
+  // The party on the field with the fiend, and the visible enemies.
+  void readBodies( int fiend )
+  {
+    team.clear();
+    enemies.clear();
+    for (int chr = 0; chr < FIRST_MONSTER_CHR; chr++)
+      if (isOnTheField( chr ))
+        team.push_back( bodyOf( chr ) );
+    team.push_back( bodyOf( fiend ) );
+    for (int chr = FIRST_MONSTER_CHR; chr < FIRST_MONSTER_CHR + MONSTER_CHRS; chr++)
+      if (isVisibleEnemy( chr, fiend ))
+        enemies.push_back( bodyOf( chr ) );
+  }
+
+  const body_t& tallest( const std::vector<body_t>& bodies )
+  {
+    return *std::max_element( bodies.begin(), bodies.end(),
+                              []( const body_t& a, const body_t& b ) { return a.height < b.height; } );
   }
 
   const uint8_t* battle()
@@ -166,8 +178,6 @@ namespace
   void updateBlend()
   {
     bool waiting = waitsForCommand();
-    if (waiting != was_waiting)
-      logLine( std::format( "camera: {}", waiting ? "waiting for a command" : "not waiting" ) );
     if (waiting && !was_waiting)
       deciding_frames = DECIDING_FRAMES;
     was_waiting = waiting;
@@ -196,10 +206,7 @@ namespace
       return;
     }
     if (!camera_left && moved)
-    {
       camera_left = true;
-      logLine( "camera: the game's camera left the command view" );
-    }
   }
 
   void onBattleFrame( bool running )
@@ -210,113 +217,65 @@ namespace
       pull_back = 1.0f;
       blend = 0.0f;
       camera_left = false;
-      turn = 0.0f;
-      chosen_turn = 0.0f;
       deciding_frames = 0;
-      others.clear();
+      team.clear();
+      enemies.clear();
       return;
     }
     updateBlend();
-    float height = gameFunction<chr_size_t>( CHR_CAMERA_HEIGHT )( fiend );
-    float radius = gameFunction<chr_size_t>( CHR_CAMERA_WIDTH )( fiend ) / 2.0f;
-    pull_back = std::clamp( height / FITTING_HEIGHT, 1.0f, MAX_PULL_BACK );
-    fiend_body = { positionOf( actorOf( fiend ) ), height, radius };
-    readOthers( fiend );
+    pull_back = std::clamp( gameFunction<chr_size_t>( CHR_CAMERA_HEIGHT )( fiend ) / FITTING_HEIGHT, 1.0f,
+                            MAX_PULL_BACK );
+    readBodies( fiend );
   }
 
-  // Whether the line from the eye to the point passes through the cylinder before reaching the point.
-  bool blocks( const cylinder_t& body, const point_t& eye, const point_t& point )
+  // Which side of the line through the middle, along the normal, the eye goes: where the smaller chrs
+  // are, so the two largest stand behind them; with none to go by, the game's own side.
+  float eyeSide( const body_t& ours, const body_t& theirs, const point_t& middle, float nx, float nz,
+                 const point_t& game_eye )
   {
-    float dx = point.x - eye.x;
-    float dz = point.z - eye.z;
-    float length = dx * dx + dz * dz;
-    if (length <= 0.0f)
-      return false;
-    // Where along the line, seen from above, it comes closest to the cylinder's axis.
-    float along = ( ( body.base.x - eye.x ) * dx + ( body.base.z - eye.z ) * dz ) / length;
-    if (along <= 0.0f || along >= 1.0f)
-      return false;
-    float ox = eye.x + dx * along - body.base.x;
-    float oz = eye.z + dz * along - body.base.z;
-    if (ox * ox + oz * oz > body.radius * body.radius)
-      return false;
-    float y = eye.y + ( point.y - eye.y ) * along;
-    return y <= body.base.y && y >= body.base.y - body.height;
+    float lean = 0.0f;
+    for (const std::vector<body_t>* bodies : { &team, &enemies })
+      for (const body_t& body : *bodies)
+        if (body.chr != ours.chr && body.chr != theirs.chr)
+          lean += ( body.base.x - middle.x ) * nx + ( body.base.z - middle.z ) * nz;
+    if (lean == 0.0f)
+      lean = ( game_eye.x - middle.x ) * nx + ( game_eye.z - middle.z ) * nz;
+    return lean < 0.0f ? -1.0f : 1.0f;
   }
 
-  // The eye turned by the angle around the upright axis through the target.
-  point_t turned( const point_t& eye, const point_t& target, float angle )
+  // Looks at the middle of the two largest, one on each side, from the side of the smaller chrs, at
+  // the game's distance or as far as it takes to fit both.
+  view_t backView( const point_t& eye, const point_t& target )
   {
-    float dx = eye.x - target.x;
-    float dz = eye.z - target.z;
-    float c = std::cos( angle );
-    float s = std::sin( angle );
-    return { target.x + dx * c - dz * s, eye.y, target.z + dx * s + dz * c };
+    if (team.empty() || enemies.empty())
+      return { eye, target };
+    const body_t& ours = tallest( team );
+    const body_t& theirs = tallest( enemies );
+    float dx = theirs.base.x - ours.base.x;
+    float dz = theirs.base.z - ours.base.z;
+    float span = std::sqrt( dx * dx + dz * dz );
+    if (span < MIN_SPAN)
+      return { eye, target };
+    float nx = -dz / span;
+    float nz = dx / span;
+    point_t middle{ ( ours.base.x + theirs.base.x ) / 2.0f, target.y, ( ours.base.z + theirs.base.z ) / 2.0f };
+    float side = eyeSide( ours, theirs, middle, nx, nz, eye );
+    float game_distance = std::hypot( eye.x - target.x, eye.z - target.z );
+    float fitting = ( span / 2.0f + std::max( ours.radius, theirs.radius ) ) /
+                    ( VIEW_HALF_WIDTH * pull_back * FRAME_MARGIN );
+    float distance = std::max( game_distance, fitting );
+    point_t from{ middle.x + side * nx * distance, eye.y, middle.z + side * nz * distance };
+    if (deciding_frames == 1)
+      logLine( std::format( "camera: between chr {:#x} (h {:.0f}) and chr {:#x} (h {:.0f}), distance {:.0f} "
+                            "(game {:.0f})",
+                            ours.chr, ours.height, theirs.chr, theirs.height, distance, game_distance ) );
+    return { from, middle };
   }
 
-  // Whether the fiend's whole width is in the widened view, seen from above.
-  bool fiendInFrame( const point_t& eye, const point_t& target )
+  point_t ease( const point_t& from, const point_t& to, float amount )
   {
-    float fx = target.x - eye.x;
-    float fz = target.z - eye.z;
-    float length = std::sqrt( fx * fx + fz * fz );
-    if (length <= 0.0f)
-      return true;
-    float vx = fiend_body.base.x - eye.x;
-    float vz = fiend_body.base.z - eye.z;
-    float depth = ( vx * fx + vz * fz ) / length;
-    float side = std::abs( vx * fz - vz * fx ) / length;
-    if (depth <= fiend_body.radius)
-      return false;
-    return side + fiend_body.radius <= depth * VIEW_HALF_WIDTH * pull_back * FRAME_MARGIN;
-  }
-
-  struct view_t
-  {
-    float angle;
-    int hidden;
-    bool in_frame;
-    float cost;
-  };
-
-  view_t viewAt( const point_t& eye, const point_t& target, float angle, int steps )
-  {
-    point_t from = turned( eye, target, angle );
-    auto hidden = std::count_if( others.begin(), others.end(),
-                                 [ & ]( const point_t& center ) { return blocks( fiend_body, from, center ); } );
-    bool in_frame = fiendInFrame( from, target );
-    float cost = static_cast<float>( hidden ) * HIDDEN_COST + ( in_frame ? 0.0f : OUT_OF_FRAME_COST ) +
-                 static_cast<float>( steps ) * STEP_COST;
-    return { angle, static_cast<int>( hidden ), in_frame, cost };
-  }
-
-  // The turn that costs least, the smaller and the way it already turns winning ties.
-  view_t bestView( const point_t& eye, const point_t& target )
-  {
-    float way = turn < 0.0f ? -1.0f : 1.0f;
-    view_t best = viewAt( eye, target, 0.0f, 0 );
-    for (int step = 1; step <= TURN_STEPS; step++)
-      for (float sign : { way, -way })
-      {
-        view_t view = viewAt( eye, target, sign * TURN_STEP * static_cast<float>( step ), step );
-        if (view.cost < best.cost)
-          best = view;
-      }
-    return best;
-  }
-
-  void decideTurn( const point_t& eye, const point_t& target )
-  {
-    if (deciding_frames <= 0)
-      return;
-    view_t best = bestView( eye, target );
-    chosen_turn = best.angle;
-    if (--deciding_frames > 0)
-      return;
-    view_t unturned = viewAt( eye, target, 0.0f, 0 );
-    logLine( std::format( "camera: turn {:.2f}, hiding {} {}; unturned hiding {} {}", best.angle, best.hidden,
-                          best.in_frame ? "in frame" : "out of frame", unturned.hidden,
-                          unturned.in_frame ? "in frame" : "out of frame" ) );
+    return { from.x + ( to.x - from.x ) * amount, from.y + ( to.y - from.y ) * amount,
+             from.z + ( to.z - from.z ) * amount };
   }
 
   float zoom()
@@ -333,24 +292,31 @@ namespace
         matrix[ translation_last ? i * MATRIX_SIZE + axis : axis * MATRIX_SIZE + i ] /= factor;
   }
 
-  // Turns the eye so the fiend hides no one, then widens the view.
+  // Moves the command view to look across the two largest, then widens it.
   void __cdecl lookAtHook( float* out, const float* eye, const float* target, void* camera, float roll )
   {
     bool battle_view = out == reinterpret_cast<float*>( gameAddress( BATTLE_VIEW_MATRIX ) );
-    point_t from{ eye[ 0 ], eye[ 1 ], eye[ 2 ] };
+    point_t game_eye{ eye[ 0 ], eye[ 1 ], eye[ 2 ] };
+    point_t game_target{ target[ 0 ], target[ 1 ], target[ 2 ] };
     if (battle_view)
-      followGameEye( from );
+      followGameEye( game_eye );
     if (!battle_view || blend <= 0.0f)
     {
+      shown = { game_eye, game_target };
       original_look_at( out, eye, target, camera, roll );
       return;
     }
-    point_t to{ target[ 0 ], target[ 1 ], target[ 2 ] };
-    decideTurn( from, to );
-    turn += ( chosen_turn - turn ) * TURN_EASING;
-    point_t eye_turned = turned( from, to, turn * blend );
-    std::array<float, 4> moved{ eye_turned.x, eye_turned.y, eye_turned.z, eye[ 3 ] };
-    original_look_at( out, moved.data(), target, camera, roll );
+    if (deciding_frames > 0)
+    {
+      chosen = backView( game_eye, game_target );
+      deciding_frames--;
+    }
+    shown = { ease( shown.eye, chosen.eye, VIEW_EASING ), ease( shown.target, chosen.target, VIEW_EASING ) };
+    point_t to_eye = ease( game_eye, shown.eye, blend );
+    point_t to_target = ease( game_target, shown.target, blend );
+    std::array<float, 4> moved_eye{ to_eye.x, to_eye.y, to_eye.z, eye[ 3 ] };
+    std::array<float, 4> moved_target{ to_target.x, to_target.y, to_target.z, target[ 3 ] };
+    original_look_at( out, moved_eye.data(), moved_target.data(), camera, roll );
     widen( out, zoom() );
   }
 }
