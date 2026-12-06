@@ -1,6 +1,7 @@
 // FFXRando's game module, loaded by ffgriever's FF10 module loader from <game>/modules.
 #include "ArenaScale.hpp"
 #include "BattleFrame.hpp"
+#include "BattleStart.hpp"
 #include "CallMenu.hpp"
 #include "CameraSize.hpp"
 #include "CrashTrace.hpp"
@@ -14,11 +15,14 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 
 namespace
 {
   constexpr const char* LOG_FILE_NAME = "ffxrando-hook.log";
+  // The randomizer's build, seed and options for the installed files.
+  constexpr const char* RUN_INFO_FILE = "data/mods/ffxrando_run.txt";
 
   std::filesystem::path moduleFolder( HMODULE module )
   {
@@ -29,6 +33,19 @@ namespace
     return std::filesystem::path( path.data() ).parent_path();
   }
 
+  void logRunInfo( const std::filesystem::path& game )
+  {
+    std::ifstream in( game / RUN_INFO_FILE );
+    if (!in)
+    {
+      logLine( std::string( "no " ) + RUN_INFO_FILE + "; randomize with FFXRando to install it" );
+      return;
+    }
+    std::string line;
+    while (std::getline( in, line ))
+      logLine( "run: " + line );
+  }
+
   // A failure must not take the game down; the log says what went wrong.
   void start( HMODULE module )
   {
@@ -36,9 +53,12 @@ namespace
     {
       std::filesystem::path modules = moduleFolder( module );
       openLog( modules / LOG_FILE_NAME );
+      logLine( std::string( "FFXRando hook, built " ) + __DATE__ + " " + __TIME__ );
+      logRunInfo( modules.parent_path() );
       initGameModule();
       installCrashTrace();
       installBattleFrame();
+      installBattleStart();
       installMonsterLoad();
       installCallMenu( modules.parent_path() );
       installPartyFacing();

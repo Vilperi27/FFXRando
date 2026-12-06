@@ -73,6 +73,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\hook\BattleFrame.cpp" />
+    <ClCompile Include="src\hook\BattleStart.cpp" />
     <ClCompile Include="src\hook\CallMenu.cpp" />
     <ClCompile Include="src\hook\CameraSize.cpp" />
     <ClCompile Include="src\hook\MonsterText.cpp" />

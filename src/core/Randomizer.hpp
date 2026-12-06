@@ -1,6 +1,7 @@
 #pragma once
 #include "BytesHelper.hpp"
 #include "Data.hpp"
+#include "RunInfo.hpp"
 #include "json.hpp"
 #include <random>
 #include <filesystem>
@@ -402,5 +403,7 @@ public:
     gear_thread.join();
 
     writeJson( json_data );
+    std::filesystem::create_directories( OUTPUT_FOLDER );
+    writeRunInfo( options_pack );
   }
 };

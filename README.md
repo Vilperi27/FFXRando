@@ -2,12 +2,22 @@
 Randomizer for many elements of the game Final Fantasy 10
 
 # How to use
-1. Install the [External File Loader](https://www.nexusmods.com/finalfantasyxx2hdremaster/mods/150): unpack it into the game's main folder, where `FFX.exe` is.
-2. Close the game, then run FFXRando. On first start, select `FFX_Data.vbf` from your game's `data` folder. FFXRando reads the game files it needs from it and never changes it.
-3. Choose your options, keep "Install into the game" checked, and hit Randomize. The result goes into the game's `data/mods` folder.
-4. Play and have fun... hopefully.
+FFXRando works with the Steam version of the game.
+
+1. Install the [External File Loader](https://www.nexusmods.com/finalfantasyxx2hdremaster/mods/150): unpack it into the game's main folder, where `FFX.exe` is. It also installs the module loader (`dinput8.dll`) that the hook below needs.
+2. Copy `ffxrando-hook.dll` into the game's `modules` folder. Without it everything but the Call menu still works (see Necromancy).
+3. Unpack FFXRando into any folder outside the game folder.
+4. Close the game, then run FFXRando. On first start, select `FFX_Data.vbf` from your game's `data` folder. FFXRando reads the game files it needs from it and never changes it.
+5. Enter a seed, choose your options, keep "Install into the game" checked, and hit Randomize. The result goes into the game's `data/mods` folder.
+6. Play and have fun... hopefully. Fiends only count as captured from kills made with FFXRando installed.
 
 Each Randomize replaces the previous run. "Uninstall" removes FFXRando's files from `data/mods` and leaves other mods alone.
+
+## Reporting a problem
+Send these files from the game folder, with what happened and roughly where:
+- `modules/ffxrando-hook.log`: this game session. It starts with the seed and options, and names each battle.
+- `modules/ffxrando-hook.previous.log`: the session before, which holds the crash if you started the game again since.
+- `data/mods/ffxrando_run.txt`: the seed and options of the installed run.
 
 ## Using Fahrenheit instead
 1. Check "Fahrenheit" and hit Randomize.
@@ -43,11 +53,7 @@ With the hook DLL installed, Call instead opens a list of the captured fiends th
 - keeps the party facing the enemies rather than the fiend;
 - widens the battle camera and grows the arena around a fiend too tall for the game's camera shots.
 
-To install the hook:
-1. Install a module loader for the game that loads every DLL in the game's `modules` folder, such as ffgriever's FF10 module loader (`dinput8.dll` in the game's main folder).
-2. Copy `ffxrando-hook.dll` into the game's `modules` folder.
-
-The hook writes its log to `modules/ffxrando-hook.log`. Include that file when you report a crash.
+The hook is installed in step 2 of How to use. It writes its log to `modules/ffxrando-hook.log` and keeps the previous session's as `ffxrando-hook.previous.log`.
 
 # How to Build
 **Currently only supports MSVC compilation**

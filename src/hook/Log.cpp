@@ -13,8 +13,16 @@ namespace
 void openLog( const std::filesystem::path& path )
 {
   std::lock_guard lock( log_mutex );
+  std::filesystem::path previous = path;
+  previous.replace_extension( ".previous.log" );
+  std::error_code kept_error;
+  if (std::filesystem::exists( path ))
+    std::filesystem::rename( path, previous, kept_error );
   log_file.open( path, std::ios::out | std::ios::trunc );
   log_start = std::chrono::steady_clock::now();
+  if (kept_error && log_file.is_open())
+    log_file << "0 cannot keep the last log as " << previous.string() << ": "
+             << kept_error.message() << std::endl;
 }
 
 void logLine( const std::string& line )

@@ -193,6 +193,7 @@
     <ClCompile Include="src\core\ItemRandomizer.cpp" />
     <ClCompile Include="src\core\PlayerCharacterRandomizer.cpp" />
     <ClCompile Include="src\core\RandomEncounterRandomizer.cpp" />
+    <ClCompile Include="src\core\RunInfo.cpp" />
     <ClCompile Include="src\core\ShopRandomizer.cpp" />
     <ClCompile Include="src\core\SphereGridRandomizer.cpp" />
     <ClCompile Include="src\core\Vbf.cpp" />
