@@ -5,7 +5,7 @@
 #include "Game.hpp"
 #include "Log.hpp"
 #include "Patch.hpp"
-#include "Raycast.hpp"
+#include "Point.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>

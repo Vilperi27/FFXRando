@@ -86,7 +86,6 @@
     <ClCompile Include="src\hook\EnemyTargets.cpp" />
     <ClCompile Include="src\hook\PartyFacing.cpp" />
     <ClCompile Include="src\hook\Patch.cpp" />
-    <ClCompile Include="src\hook\Raycast.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\hook\BattleFrame.hpp" />
@@ -102,7 +101,7 @@
     <ClInclude Include="src\hook\EnemyTargets.hpp" />
     <ClInclude Include="src\hook\PartyFacing.hpp" />
     <ClInclude Include="src\hook\Patch.hpp" />
-    <ClInclude Include="src\hook\Raycast.hpp" />
+    <ClInclude Include="src\hook\Point.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

@@ -1,5 +1,5 @@
 #pragma once
-#include "Raycast.hpp"
+#include "Point.hpp"
 
 // Hooks Phyre's visibility job, which sets where the arena is drawn.
 void installArenaScale();
