@@ -3,9 +3,12 @@
 #include "Game.hpp"
 #include "Log.hpp"
 #include "MonsterText.hpp"
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <format>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -115,8 +118,35 @@ namespace
     uint32_t old_model;
     uint32_t old_motion;
     void* old_file;
+    int old_file_size;
     uint16_t monster;
   };
+
+  // Animation records, each running players whose channels step through animation scripts. A
+  // record's header counts its players by kind; they follow each other from its player base.
+  constexpr uintptr_t ANIMATION_RECORDS = 0x1325ba0;
+  constexpr uintptr_t ANIMATION_RECORD_SIZE = 0x238;
+  // The battle builds records 2 to 4 from its animation groups 0 to 2 (0x798390).
+  constexpr int FIRST_BATTLE_RECORD = 2;
+  constexpr int BATTLE_RECORDS = 3;
+  constexpr size_t RECORD_PLAYERS = 0x0c;
+  constexpr size_t RECORD_MIDDLE_PLAYERS = 0x14;
+  constexpr size_t RECORD_SMALL_PLAYERS = 0x16;
+  constexpr size_t RECORD_LEAST_PLAYERS = 0x18;
+  constexpr size_t RECORD_PLAYER_BASE = 0x1c;
+  // In 0x86a830's order: the rest, then small, middle and least.
+  constexpr size_t LARGE_PLAYER_SIZE = 0xb58;
+  constexpr size_t SMALL_PLAYER_SIZE = 0x558;
+  constexpr size_t MIDDLE_PLAYER_SIZE = 0x5b8;
+  constexpr size_t LEAST_PLAYER_SIZE = 0x2e8;
+  // Bit 0x2 of the flags: the player runs.
+  constexpr size_t PLAYER_FLAGS = 0x34;
+  constexpr uint16_t PLAYER_RUNS = 0x2;
+  constexpr size_t PLAYER_CHANNELS = 0x12c;
+  constexpr size_t CHANNEL_SIZE = 0x4c;
+  constexpr size_t MAX_CHANNELS = 9;
+  // The channel's place in its animation script.
+  constexpr size_t CHANNEL_SCRIPT = 0x18;
 
   using int_of_int_t = int( __cdecl* )( int );
   using int_of_two_t = int( __cdecl* )( int, int );
@@ -184,21 +214,105 @@ namespace
     return false;
   }
 
-  // As battle end does for the monster that leaves, unless another slot still uses its data.
+  bool pointsInto( uintptr_t pointer, const void* begin, int size )
+  {
+    auto first = reinterpret_cast<uintptr_t>( begin );
+    return pointer >= first && pointer < first + static_cast<uintptr_t>( size );
+  }
+
+  // Whether one of the running player's channels steps through a script in the block.
+  bool runsFrom( uint8_t* player, size_t player_size, const void* begin, int size )
+  {
+    if (( field<uint16_t>( player, PLAYER_FLAGS ) & PLAYER_RUNS ) == 0)
+      return false;
+    size_t channels = std::min( MAX_CHANNELS, ( player_size - PLAYER_CHANNELS ) / CHANNEL_SIZE );
+    for (size_t channel = 0; channel < channels; channel++)
+    {
+      auto script = field<uintptr_t>( player, PLAYER_CHANNELS + channel * CHANNEL_SIZE + CHANNEL_SCRIPT );
+      if (pointsInto( script, begin, size ))
+        return true;
+    }
+    return false;
+  }
+
+  // Whether an animation player of the battle still runs a script from the block. The slot's own
+  // player carries on from the old monster's script until its next animation.
+  bool aPlayerRunsFrom( const void* begin, int size )
+  {
+    for (int record = FIRST_BATTLE_RECORD; record < FIRST_BATTLE_RECORD + BATTLE_RECORDS; record++)
+    {
+      auto* header = reinterpret_cast<uint8_t*>( gameAddress( ANIMATION_RECORDS ) + record * ANIMATION_RECORD_SIZE );
+      auto* player = field<uint8_t*>( header, RECORD_PLAYER_BASE );
+      int middle = field<uint16_t>( header, RECORD_MIDDLE_PLAYERS );
+      int small = field<uint16_t>( header, RECORD_SMALL_PLAYERS );
+      int least = field<uint16_t>( header, RECORD_LEAST_PLAYERS );
+      int large = field<uint16_t>( header, RECORD_PLAYERS ) - middle - small - least;
+      if (player == nullptr || large < 0)
+        continue;
+      const std::array<std::pair<int, size_t>, 4> kinds{ { { large, LARGE_PLAYER_SIZE },
+                                                          { small, SMALL_PLAYER_SIZE },
+                                                          { middle, MIDDLE_PLAYER_SIZE },
+                                                          { least, LEAST_PLAYER_SIZE } } };
+      for (const auto& [count, player_size] : kinds)
+        for (int i = 0; i < count; i++, player += player_size)
+          if (runsFrom( player, player_size, begin, size ))
+            return true;
+    }
+    return false;
+  }
+
+  // Old files a player still ran from when they were let go; freed once none does.
+  struct held_file_t
+  {
+    void* file;
+    int size;
+  };
+  std::vector<held_file_t> held_files;
+
+  // Whether the file was freed now rather than held.
+  bool freeOrHold( void* file, int size )
+  {
+    if (aPlayerRunsFrom( file, size ))
+    {
+      held_files.push_back( { file, size } );
+      return false;
+    }
+    gameFunction<free_t>( FREE_IN_POOL )( file, MONSTER_POOL );
+    return true;
+  }
+
+  // Each running battle frame; a new battle's records no longer run from them.
+  void freeReleasedFiles()
+  {
+    std::erase_if( held_files, []( const held_file_t& held ) {
+      if (aPlayerRunsFrom( held.file, held.size ))
+        return false;
+      gameFunction<free_t>( FREE_IN_POOL )( held.file, MONSTER_POOL );
+      logLine( std::format( "load: freed held file {}", held.file ) );
+      return true;
+    } );
+  }
+
+  // As battle end does for the monster that leaves, unless another slot still uses its data. A kept
+  // motion keeps the file too: the motion's animations point into it.
   void releaseOldData( int slot, uint8_t* actor )
   {
     bool shared = sharedByAnotherSlot( slot );
-    if (read_context.old_motion != 0 && !shared && field<uint8_t>( actor, ACTOR_KEEPS_DATA ) == 0)
+    bool keeps = field<uint8_t>( actor, ACTOR_KEEPS_DATA ) != 0;
+    if (read_context.old_motion != 0 && !shared && !keeps)
     {
       gameFunction<int_of_two_t>( RELEASE_MOTION )( static_cast<int>( read_context.old_motion ),
                                                     field<int8_t>( actor, ACTOR_MOTION_SLOT ) );
       field<uint8_t>( actor, ACTOR_MOTION_LOADED ) = 0;
     }
     void* old_file = read_context.old_file;
-    if (old_file != nullptr && !shared)
-      gameFunction<free_t>( FREE_IN_POOL )( old_file, MONSTER_POOL );
-    logLine( std::format( "load: released motion {:#x}, file {} ({})", read_context.old_motion, old_file,
-                          shared ? "shared, kept" : "freed" ) );
+    bool kept = shared || ( keeps && read_context.old_motion != 0 );
+    bool freed = old_file != nullptr && !kept && freeOrHold( old_file, read_context.old_file_size );
+    const char* fate = shared ? "shared, kept"
+                       : keeps ? "motion kept, file kept"
+                       : freed ? "freed"
+                               : "held while an animation player runs from it";
+    logLine( std::format( "load: released motion {:#x}, file {} ({})", read_context.old_motion, old_file, fate ) );
   }
 
   // Points the monster's animation registration at the new section and rebuilds the record.
@@ -298,9 +412,11 @@ namespace
     uint32_t old_model = field<uint32_t>( actor, ACTOR_MODEL );
     uint32_t old_motion = field<uint32_t>( actor, ACTOR_MOTION );
     void* old_file = field<void*>( actor, ACTOR_FILE );
+    fileFunction<int_of_int_t>( FILE_SELECT_FOLDER )( MONSTER_FOLDER );
+    int old_index = gameFunction<int_of_int_t>( MONSTER_FILE_INDEX )( reinterpret_cast<int>( actor ) );
+    int old_file_size = fileFunction<int_of_int_t>( FILE_SIZE )( old_index );
     field<uint16_t>( actor, ACTOR_MONSTER ) = static_cast<uint16_t>( MONSTER_ID_BASE + monster );
     int index = gameFunction<int_of_int_t>( MONSTER_FILE_INDEX )( reinterpret_cast<int>( actor ) );
-    fileFunction<int_of_int_t>( FILE_SELECT_FOLDER )( MONSTER_FOLDER );
     int size = fileFunction<int_of_int_t>( FILE_SIZE )( index );
     if (size <= 0)
     {
@@ -320,6 +436,7 @@ namespace
     read_context.old_model = old_model;
     read_context.old_motion = old_motion;
     read_context.old_file = old_file;
+    read_context.old_file_size = std::max( old_file_size, 0 );
     read_context.monster = monster;
     loading = true;
     fileFunction<read_t>( FILE_READ )( index, buffer, &monsterFileRead, &read_context );
@@ -347,9 +464,13 @@ namespace
   void onBattleFrame( bool running )
   {
     if (!running)
+    {
       reset_chr = -1;
-    else if (reset_chr >= 0)
+      return;
+    }
+    if (reset_chr >= 0)
       resetWhenModelReady();
+    freeReleasedFiles();
   }
 }
 
