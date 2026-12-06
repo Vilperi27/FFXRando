@@ -624,8 +624,6 @@ struct enemy_data_t final : public bytes_mapper_t
   std::vector<script_worker_t> scriptWorkers() const;
   size_t scriptCodeStart() const;
   void writeScriptWord( size_t script_offset, uint16_t value );
-  void writeScriptDword( size_t script_offset, uint32_t value );
-  void writeScriptBytes( size_t script_offset, const std::vector<char>& data );
   bool aiWorker( ai_worker_t& out ) const;
   uint32_t functionAddress( size_t worker, size_t function ) const;
   // Code-relative address where extendScript places appended code.
@@ -1413,6 +1411,7 @@ struct btl_data_t final : public bytes_mapper_t
           bool encounter_found = std::find( encounter_names.begin(), encounter_names.end(), encounter_name ) != encounter_names.end();
           if (encounter_found)
             continue;
+          encounter_names.push_back( encounter_name );
           std::vector<char> bytes = bytes_mapper_t::fileToBytes( INPUT_FOLDER + BTL_FOLDER + encounter_name + "/" + encounter_name + ".bin" );
           encounter_file_t* encounter_file = new encounter_file_t( bytes, encounter_name );
           encounters.push_back( encounter_file );

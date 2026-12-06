@@ -773,21 +773,6 @@ std::vector<script_worker_t> enemy_data_t::scriptWorkers() const
   return workers;
 }
 
-void enemy_data_t::writeScriptDword( size_t script_offset, uint32_t value )
-{
-  write4Bytes( script, script_offset, value );
-  write4Bytes( bytes, chunks.at( 0 ).initial_offset + script_offset, value );
-}
-
-void enemy_data_t::writeScriptBytes( size_t script_offset, const std::vector<char>& data )
-{
-  for (size_t i = 0; i < data.size(); i++)
-  {
-    script[ script_offset + i ] = data[ i ];
-    bytes[ chunks.at( 0 ).initial_offset + script_offset + i ] = data[ i ];
-  }
-}
-
 static constexpr size_t SCRIPT_CODE_ALIGNMENT = 16;
 static constexpr size_t SCRIPT_TABLE_ALIGNMENT = 4;
 
