@@ -4,6 +4,7 @@
 #include "Game.hpp"
 #include "Log.hpp"
 #include "Patch.hpp"
+#include "Raycast.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -13,13 +14,6 @@
 
 namespace
 {
-  struct point_t
-  {
-    float x;
-    float y;
-    float z;
-  };
-
   // Builds a view matrix: (out, eye, look-at point, camera, roll). The battle camera passes them from
   // the live camera (+0x65c, +0x40) and writes the matrix it draws with.
   constexpr uintptr_t LOOK_AT = 0x7c1be0;
