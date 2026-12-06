@@ -173,8 +173,8 @@ namespace
   constexpr uint16_t PROP_VISIBLE_ON_CTB = 0x53;
   constexpr uint16_t PROP_VISIBLE = 0x54;
   constexpr uint16_t PROP_SHOW_OVERDRIVE_BAR = 0x89;
-  // Set on a monster that ran away, which keeps its HP (actor +0xDCD).
-  constexpr uint16_t PROP_ESCAPED = 0xAD;
+  // isOnFrontline: cleared when a chr leaves the battle, also by running away with its HP.
+  constexpr uint16_t PROP_IN_BATTLE = 0x15;
   constexpr uint16_t PROP_SHOWN = 0xAE;
   constexpr uint16_t PROP_TURN_DELAY = 0xE8;
   // Hiding an enemy stops its turns and removes it from targeting, the turn order and view.
@@ -1001,7 +1001,7 @@ namespace
     for (uint16_t slot = BTL_CHR_FIRST_MONSTER; slot < ALLY_FIRST_BTL_CHR; slot++)
     {
       std::string gone = "enemy_gone_" + std::to_string( slot );
-      a.jumpUnless( slot, PROP_ESCAPED, OPCODE_EQ, 0, gone );
+      a.jumpUnless( slot, PROP_IN_BATTLE, OPCODE_EQ, 1, gone );
       a.readProperty( slot, PROP_HP );
       a.pushInt( 0 );
       a.op( OPCODE_GT );

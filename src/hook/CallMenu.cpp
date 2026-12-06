@@ -419,10 +419,8 @@ namespace
   constexpr int PROPERTY_HP = 0;
   using chr_hp_t = int( __cdecl* )( int );
   using set_chr_property_t = int( __cdecl* )( int, int, int, int );
-  // Set on a monster that ran away (property 0xad); it keeps its HP.
-  constexpr size_t ACTOR_ESCAPED = 0xdcd;
-  // Which monster slots had run away by the last frame.
-  std::array<bool, MONSTER_SLOTS> escaped{};
+  // Which monster slots were in the battle on the last frame.
+  std::array<bool, MONSTER_SLOTS> in_battle{};
 
   bool isMarkedAlly( const uint8_t* actor )
   {
@@ -439,7 +437,7 @@ namespace
     for (int slot = 0; slot < MONSTER_SLOTS; slot++)
     {
       const uint8_t* actor = monsterActor( slot );
-      bool enemy = actor != nullptr && !isMarkedAlly( actor ) && actor[ ACTOR_ESCAPED ] == 0;
+      bool enemy = actor != nullptr && !isMarkedAlly( actor ) && actor[ ACTOR_IN_BATTLE ] != 0;
       if (enemy && isAlive( slot ))
         return true;
     }
@@ -450,13 +448,14 @@ namespace
   // escape sends them as that death would have.
   void sendAlliesAwayAfterLastEscape()
   {
+    // Running away takes a monster out of the battle with its HP.
     bool newly_escaped = false;
     for (int slot = 0; slot < MONSTER_SLOTS; slot++)
     {
       const uint8_t* actor = monsterActor( slot );
-      bool now = actor != nullptr && !isMarkedAlly( actor ) && actor[ ACTOR_ESCAPED ] != 0;
-      newly_escaped = newly_escaped || ( now && !escaped[ slot ] );
-      escaped[ slot ] = now;
+      bool now = actor != nullptr && !isMarkedAlly( actor ) && actor[ ACTOR_IN_BATTLE ] != 0;
+      newly_escaped = newly_escaped || ( in_battle[ slot ] && !now && isAlive( slot ) );
+      in_battle[ slot ] = now;
     }
     if (!newly_escaped || anyEnemyLeft())
       return;
@@ -476,7 +475,7 @@ namespace
     if (!running)
     {
       last_ally_state = -1;
-      escaped = {};
+      in_battle = {};
       return;
     }
     sendAlliesAwayAfterLastEscape();
