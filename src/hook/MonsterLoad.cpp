@@ -171,6 +171,8 @@ namespace
 
   read_context_t read_context{};
   bool loading = false;
+  // The battle ended while the file was read; its callback must not touch the next one.
+  bool abandoned = false;
   // Set once the file is bound; the reset waits until setup has made the new model.
   int reset_chr = -1;
 
@@ -405,6 +407,14 @@ namespace
   // As state 0xE does for each monster once its file is in.
   void __cdecl monsterFileRead( const read_context_t* record )
   {
+    if (abandoned)
+    {
+      logLine( std::format( "load: file for slot {} came in after its battle ended",
+                            record->slot ) );
+      abandoned = false;
+      loading = false;
+      return;
+    }
     int slot = record->slot;
     uint8_t* actor = actorOf( slot );
     logLine( std::format( "load: file read for slot {}, {}", slot, describe( actor ) ) );
@@ -438,11 +448,12 @@ namespace
     loading = false;
   }
 
-  // As the battle-start loader does for one slot, with this module's callback.
-  void startLoad( int slot, uint16_t monster )
+  // As the battle-start loader does for one slot, with this module's callback; false if it cannot.
+  bool startLoad( int slot, uint16_t monster )
   {
     uint8_t* actor = actorOf( slot );
     logLine( std::format( "load: slot {} before, {}", slot, describe( actor ) ) );
+    uint16_t old_monster = field<uint16_t>( actor, ACTOR_MONSTER );
     uint32_t old_model = field<uint32_t>( actor, ACTOR_MODEL );
     uint32_t old_motion = field<uint32_t>( actor, ACTOR_MOTION );
     void* old_file = field<void*>( actor, ACTOR_FILE );
@@ -452,17 +463,20 @@ namespace
     field<uint16_t>( actor, ACTOR_MONSTER ) = static_cast<uint16_t>( MONSTER_ID_BASE + monster );
     int index = gameFunction<int_of_int_t>( MONSTER_FILE_INDEX )( reinterpret_cast<int>( actor ) );
     int size = fileFunction<int_of_int_t>( FILE_SIZE )( index );
-    if (size <= 0)
+    void* buffer = nullptr;
+    if (size > 0)
     {
-      logLine( std::format( "load: no file for index {:#x}", index ) );
-      return;
+      const char* name = reinterpret_cast<const char*>( gameAddress( MONSTER_ALLOCATION_NAME ) );
+      buffer = gameFunction<allocate_t>( ALLOCATE )( size, MONSTER_FOLDER, MONSTER_POOL, name, -1 );
     }
-    const char* name = reinterpret_cast<const char*>( gameAddress( MONSTER_ALLOCATION_NAME ) );
-    void* buffer = gameFunction<allocate_t>( ALLOCATE )( size, MONSTER_FOLDER, MONSTER_POOL, name, -1 );
     if (buffer == nullptr)
     {
-      logLine( std::format( "load: cannot allocate {:#x} bytes", size ) );
-      return;
+      logLine( std::format( "load: cannot load index {:#x} ({:#x} bytes); the slot keeps its fiend",
+                            index, size ) );
+      field<uint16_t>( actor, ACTOR_MONSTER ) = old_monster;
+      field<uint32_t>( actor, ACTOR_MODEL ) = old_model;
+      field<uint32_t>( actor, ACTOR_MOTION ) = old_motion;
+      return false;
     }
     field<void*>( actor, ACTOR_FILE ) = buffer;
     read_context = {};
@@ -475,6 +489,7 @@ namespace
     loading = true;
     fileFunction<read_t>( FILE_READ )( index, buffer, &monsterFileRead, &read_context );
     logLine( std::format( "load: reading index {:#x}, {:#x} bytes, {}", index, size, describe( actor ) ) );
+    return true;
   }
 
   void resetWhenModelReady()
@@ -502,6 +517,7 @@ namespace
     if (!running)
     {
       reset_chr = -1;
+      abandoned = abandoned || loading;
       return;
     }
     if (reset_chr >= 0)
@@ -514,8 +530,7 @@ bool loadMonster( int slot, uint16_t monster )
 {
   if (loading || reset_chr >= 0)
     return false;
-  startLoad( slot, monster );
-  return true;
+  return startLoad( slot, monster );
 }
 
 void installMonsterLoad()
