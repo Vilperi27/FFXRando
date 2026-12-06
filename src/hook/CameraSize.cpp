@@ -3,6 +3,7 @@
 #include "CallMenu.hpp"
 #include "Game.hpp"
 #include "Log.hpp"
+#include "NearCulling.hpp"
 #include "Patch.hpp"
 #include "Raycast.hpp"
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <limits>
 #include <vector>
 
 namespace
@@ -68,6 +70,10 @@ namespace
   constexpr float FRAME_MARGIN = 0.9f;
   // Closer than this, the two largest give no direction to look across.
   constexpr float MIN_SPAN = 1.0f;
+  // The near plane goes this share of the way to the closest chr, so walls in front are not drawn,
+  // and no further than this share of the way to where the view's bottom edge meets the floor.
+  constexpr float NEAR_SHARE = 0.8f;
+  constexpr float FLOOR_SHARE = 0.9f;
 
   struct body_t
   {
@@ -212,6 +218,7 @@ namespace
       blend = 0.0f;
       camera_left = false;
       deciding_frames = 0;
+      restoreNearPlane();
       team.clear();
       enemies.clear();
       return;
@@ -272,6 +279,48 @@ namespace
              from.z + ( to.z - from.z ) * amount };
   }
 
+  // How far in front of the eye the nearest chr's bounding sphere begins.
+  float closestDepth( const point_t& eye, const point_t& target )
+  {
+    float fx = target.x - eye.x;
+    float fy = target.y - eye.y;
+    float fz = target.z - eye.z;
+    float length = std::sqrt( fx * fx + fy * fy + fz * fz );
+    if (length <= 0.0f)
+      return 0.0f;
+    float closest = length;
+    for (const std::vector<body_t>* bodies : { &team, &enemies })
+      for (const body_t& body : *bodies)
+      {
+        float half = body.height / 2.0f;
+        float depth = ( ( body.base.x - eye.x ) * fx + ( body.base.y - half - eye.y ) * fy +
+                        ( body.base.z - eye.z ) * fz ) / length;
+        closest = std::min( closest, depth - std::max( body.radius, half ) );
+      }
+    return std::max( closest, 0.0f );
+  }
+
+  // How far in front of the eye the floor shows at the bottom edge of the view; the chrs stand on
+  // the floor. None while the view's bottom edge does not reach it.
+  float floorDepth( const point_t& eye, const point_t& target, float widening )
+  {
+    float floor = 0.0f;
+    size_t count = 0;
+    for (const std::vector<body_t>* bodies : { &team, &enemies })
+      for (const body_t& body : *bodies)
+      {
+        floor += body.base.y;
+        count++;
+      }
+    float below = count == 0 ? 0.0f : floor / static_cast<float>( count ) - eye.y;
+    float across = std::hypot( target.x - eye.x, target.z - eye.z );
+    float pitch = std::atan2( target.y - eye.y, across );
+    float bottom = pitch + std::atan( viewHalfHeight() * widening );
+    if (below <= 0.0f || bottom <= 0.0f)
+      return std::numeric_limits<float>::max();
+    return below / std::sin( bottom ) * std::cos( bottom - pitch );
+  }
+
   float zoom()
   {
     return 1.0f + ( pull_back - 1.0f ) * blend;
@@ -296,6 +345,8 @@ namespace
       followGameEye( game_eye );
     if (!battle_view || blend <= 0.0f)
     {
+      if (battle_view)
+        restoreNearPlane();
       shown = { game_eye, game_target };
       original_look_at( out, eye, target, camera, roll );
       return;
@@ -312,6 +363,9 @@ namespace
     std::array<float, 4> moved_target{ to_target.x, to_target.y, to_target.z, target[ 3 ] };
     original_look_at( out, moved_eye.data(), moved_target.data(), camera, roll );
     widen( out, zoom() );
+    float by_chrs = closestDepth( to_eye, to_target ) * NEAR_SHARE;
+    float by_floor = floorDepth( to_eye, to_target, zoom() ) * FLOOR_SHARE;
+    pushNearPlane( std::min( by_chrs, by_floor ) * blend );
   }
 }
 
