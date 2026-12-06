@@ -7,6 +7,7 @@
 #include "Game.hpp"
 #include "Log.hpp"
 #include "MonsterLoad.hpp"
+#include "NearCulling.hpp"
 #include "PartyFacing.hpp"
 #include <windows.h>
 #include <array>
@@ -41,6 +42,7 @@ namespace
       installCallMenu( modules.parent_path() );
       installPartyFacing();
       installEnemyTargets();
+      installNearCulling();
       installCameraSize();
     }
     catch (const std::exception& e)

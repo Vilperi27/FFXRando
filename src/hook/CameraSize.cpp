@@ -70,8 +70,8 @@ namespace
   constexpr float FRAME_MARGIN = 0.9f;
   // Closer than this, the two largest give no direction to look across.
   constexpr float MIN_SPAN = 1.0f;
-  // The near plane goes this share of the way to the closest chr, so walls in front are not drawn,
-  // and no further than this share of the way to where the view's bottom edge meets the floor.
+  // The near plane tilts: at the view's top edge it goes this share of the way to the closest chr,
+  // so walls in front are not drawn; at its bottom edge, this share of the way to the floor.
   constexpr float NEAR_SHARE = 0.8f;
   constexpr float FLOOR_SHARE = 0.9f;
 
@@ -218,7 +218,7 @@ namespace
       blend = 0.0f;
       camera_left = false;
       deciding_frames = 0;
-      restoreNearPlane();
+      stopNearCulling();
       team.clear();
       enemies.clear();
       return;
@@ -346,7 +346,7 @@ namespace
     if (!battle_view || blend <= 0.0f)
     {
       if (battle_view)
-        restoreNearPlane();
+        stopNearCulling();
       shown = { game_eye, game_target };
       original_look_at( out, eye, target, camera, roll );
       return;
@@ -364,8 +364,9 @@ namespace
     original_look_at( out, moved_eye.data(), moved_target.data(), camera, roll );
     widen( out, zoom() );
     float by_chrs = closestDepth( to_eye, to_target ) * NEAR_SHARE;
-    float by_floor = floorDepth( to_eye, to_target, zoom() ) * FLOOR_SHARE;
-    pushNearPlane( std::min( by_chrs, by_floor ) * blend );
+    float floor = floorDepth( to_eye, to_target, zoom() );
+    float by_floor = floor == std::numeric_limits<float>::max() ? by_chrs : floor * FLOOR_SHARE;
+    pushNearPlane( by_floor * blend, by_chrs * blend );
   }
 }
 
