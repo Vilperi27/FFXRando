@@ -57,8 +57,20 @@ namespace
   constexpr size_t ACTOR_FLYING_HEIGHT = 0x538;
   constexpr size_t ACTOR_HEIGHT_MODE = 0x50c;
   constexpr uint8_t ON_THE_GROUND = 1;
-  constexpr size_t ACTOR_HOME_HEIGHT = 0x534;
+  constexpr uint8_t IN_THE_AIR = 0;
   constexpr uintptr_t UPDATE_HOME_HEIGHT = 0x7ab300;
+  // The monster file's script: its start and end at +4 and +8; in it the code's length at +0 and
+  // its start at +0x30. Its code pushes 1 (PUSHII 0xae) for a call (0xd8) to set a flag.
+  constexpr size_t FILE_SCRIPT_START = 0x04;
+  constexpr size_t FILE_SCRIPT_END = 0x08;
+  constexpr size_t SCRIPT_CODE_LENGTH = 0x00;
+  constexpr size_t SCRIPT_CODE_START = 0x30;
+  constexpr std::array<uint8_t, 3> CALL_SET_FLOATING{ 0xd8, 0x29, 0x70 };
+  // setSelfGravity (0x7009) with 1 turns the actor's gravity flag (+0x34) off through 0x796070.
+  constexpr std::array<uint8_t, 3> CALL_SET_NO_GRAVITY{ 0xd8, 0x09, 0x70 };
+  constexpr uintptr_t SET_GRAVITY = 0x796070;
+  constexpr uint8_t PUSH_INT = 0xae;
+  constexpr size_t PUSH_SIZE = 3;
 
   // Battle start registers each monster's animation section in group 1 (0x797a40), then 0x798390
   // builds animation record 3 from the group; battle end undoes it as below.
@@ -184,6 +196,28 @@ namespace
     return std::format( "monster={:#x} model={:#x} motion={:#x} file={:#x}", field<uint16_t>( actor, ACTOR_MONSTER ),
                         field<uint32_t>( actor, ACTOR_MODEL ), field<uint32_t>( actor, ACTOR_MOTION ),
                         field<uint32_t>( actor, ACTOR_FILE ) );
+  }
+
+  // Whether the monster's own script calls this with 1, which its init does not do for a called one.
+  bool scriptSets( const uint8_t* file, const std::array<uint8_t, 3>& call )
+  {
+    uint32_t script_start = *reinterpret_cast<const uint32_t*>( file + FILE_SCRIPT_START );
+    uint32_t script_end = *reinterpret_cast<const uint32_t*>( file + FILE_SCRIPT_END );
+    if (script_end < script_start || script_end - script_start < SCRIPT_CODE_START + 4)
+      return false;
+    const uint8_t* script = file + script_start;
+    uint32_t code_length = *reinterpret_cast<const uint32_t*>( script + SCRIPT_CODE_LENGTH );
+    uint32_t code_start = *reinterpret_cast<const uint32_t*>( script + SCRIPT_CODE_START );
+    if (code_start > script_end - script_start || code_length > script_end - script_start - code_start)
+      return false;
+    const uint8_t* code = script + code_start;
+    for (size_t i = PUSH_SIZE; i + CALL_SET_FLOATING.size() <= code_length; i++)
+    {
+      bool calls = std::equal( call.begin(), call.end(), code + i );
+      if (calls && code[ i - PUSH_SIZE ] == PUSH_INT && ( code[ i - PUSH_SIZE + 1 ] & 1 ) != 0)
+        return true;
+    }
+    return false;
   }
 
   // The model step skips an actor that has a model object, so free the old one as a model change does.
@@ -449,13 +483,15 @@ namespace
     if (field<int>( actor, ACTOR_MODEL_OBJECT ) == 0)
       return;
     gameFunction<int_of_two_t>( RESET_ACTORS )( NO_WORKER, 1 << reset_chr );
-    // Down to the ground, where the waiting fiend's script may have set it flying.
-    logLine( std::format( "load: reset chr {:#x}, {}, flying {} mode {} height {:.0f} home {:.0f}", reset_chr,
-                          describe( actor ), field<uint8_t>( actor, ACTOR_FLYING ),
-                          field<uint8_t>( actor, ACTOR_HEIGHT_MODE ), field<float>( actor, ACTOR_FLYING_HEIGHT ),
-                          field<float>( actor, ACTOR_HOME_HEIGHT ) ) );
-    field<uint8_t>( actor, ACTOR_FLYING ) = 0;
-    field<uint8_t>( actor, ACTOR_HEIGHT_MODE ) = ON_THE_GROUND;
+    // As the monster's own script has it, not as the waiting fiend's left it.
+    const uint8_t* file = field<const uint8_t*>( actor, ACTOR_FILE );
+    bool floats = scriptSets( file, CALL_SET_FLOATING );
+    bool gravity = !scriptSets( file, CALL_SET_NO_GRAVITY );
+    logLine( std::format( "load: reset chr {:#x}, {}, {}, gravity {}", reset_chr, describe( actor ),
+                          floats ? "floats" : "stands", gravity ) );
+    gameFunction<int_of_two_t>( SET_GRAVITY )( reset_chr, gravity ? 1 : 0 );
+    field<uint8_t>( actor, ACTOR_FLYING ) = floats ? 1 : 0;
+    field<uint8_t>( actor, ACTOR_HEIGHT_MODE ) = floats ? IN_THE_AIR : ON_THE_GROUND;
     field<float>( actor, ACTOR_FLYING_HEIGHT ) = 0.0f;
     gameFunction<int_of_int_t>( UPDATE_HOME_HEIGHT )( reset_chr );
     reset_chr = -1;
