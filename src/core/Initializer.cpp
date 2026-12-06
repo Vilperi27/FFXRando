@@ -44,7 +44,7 @@ bool initializer_t::prepareInputFolder()
     try
     {
       printf( "Extracting game files from %s...\n", vbf_path.c_str() );
-      size_t count = vbf::extract( vbf_path, randomizerInputPrefixes(), INPUT_FOLDER );
+      size_t count = vbf::extract( vbf_path, isRandomizerInput, INPUT_FOLDER );
       printf( "Extracted %zu files\n", count );
     }
     catch (const std::exception& e)

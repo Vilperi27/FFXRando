@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -30,7 +31,8 @@ struct vbf_header_t
 
 namespace vbf
 {
-  // Writes every archived file whose name starts with one of the prefixes under out_root.
-  size_t extract( const std::string& vbf_path, const std::vector<std::string>& prefixes, const std::string& out_root );
+  // Writes every archived file whose name is wanted under out_root.
+  size_t extract( const std::string& vbf_path, const std::function<bool( const std::string& )>& wanted,
+                  const std::string& out_root );
   std::string normalizePath( const std::string& path );
 }

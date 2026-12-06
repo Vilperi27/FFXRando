@@ -52,6 +52,10 @@ static const std::string BATTLE_FOLDER = JPPC_FOLDER + "/battle/";
 static const std::string BATTLE_KERNEL_FOLDER = BATTLE_FOLDER + "/kernel/";
 static const std::string BTL_FOLDER = BATTLE_FOLDER + "/btl/";
 static const std::string MONSTER_FOLDER = BATTLE_FOLDER + "/mon/";
+// The HD models, one mNNN folder per monster number. Some have their own textures in an fp folder;
+// two monsters whose fp textures overlap crash the game when one battle loads both.
+static const std::string MONSTER_MODEL_FOLDER = "ffx_data/gamedata/ps3data/chr/mon/";
+static const std::string MONSTER_FP_TEXTURE_FOLDER = "/fp/";
 static const std::string ABMAP_FOLDER = JPPC_FOLDER + "/menu/abmap/";
 
 static const std::unordered_map<std::string, std::string> LOCALIZATIONS = {

@@ -43,6 +43,8 @@ private:
   std::vector<uint16_t> battle_items;
   // Script code to append to monsters once their other edits are done, keyed by monster ID.
   std::unordered_map<int, script_extension_t> pending_script_extensions;
+  // Monsters whose models have fp textures; one battle may load only one of them.
+  std::set<uint16_t> fp_texture_monsters;
   std::vector<char> file_size_table;
   // Where the size table holds each monster and battle file's size, keyed by file name.
   std::map<std::string, size_t> file_size_offsets;
@@ -325,8 +327,15 @@ public:
   void writeFileSizeTable();
   void changeFileSize( const std::string& file, size_t size );
   bool makeRoomForSummon( encounter_file_t& encounter, size_t present, size_t summon_size );
-  void addAlly();
-  void addEnemySummons();
+  bool prepareAllies( const std::set<uint16_t>& summoners, std::set<uint16_t>& fiends, std::vector<uint16_t>& allies,
+                      std::map<std::string, std::vector<char>>& command_files );
+  bool addAlliesTo( encounter_file_t& encounter, const std::vector<uint16_t>& allies,
+                    const std::set<uint16_t>& fiends, std::map<uint16_t, std::vector<uint32_t>>& ally_battles,
+                    size_t summon_size );
+  void writeFiendCallList( const std::vector<uint16_t>& allies ) const;
+  void writeFpTextureList() const;
+  size_t addSummonTo( encounter_file_t& encounter, const std::vector<std::vector<uint16_t>>& summons,
+                      const std::set<uint16_t>& summoners );
   void addBattleScripts();
   void applyScriptExtension( enemy_data_t* enemy );
   void restoreOriginalEnemies();

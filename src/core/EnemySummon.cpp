@@ -1,9 +1,13 @@
 #include "Randomizer.hpp"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <map>
+#include <optional>
+#include <set>
 #include <stdexcept>
 
 // Enemy summons. Some enemies become summoners; battles with one get an aeon waiting hidden and
@@ -14,10 +18,11 @@
 // Every change is code appended to the monster's script. Summoners run their own turn and death
 // handlers afterwards; aeons behave as before in their own battles.
 //
-// Necromancy prototype: in one Kilika Woods battle a Dinonix waits hidden in slot 7. If the player has
-// captured one for the Monster Arena, the party can use Call on it; it then stands beside the
-// party, faces the enemies and attacks them. The last enemy to die takes it along, so the battle
-// can end.
+// Necromancy: in random battles three fiends, picked when randomizing, wait hidden in the last
+// formation slots. Each one the player has captured for the Monster Arena can be called with Call;
+// it then stands beside the party, faces the enemies and attacks them with its own moves. The last
+// enemy to die takes the allies along, so the battle can end. Any kill of a fiend captures it.
+// With both on, a battle whose enemy can summon gets the summon instead of allies.
 
 namespace
 {
@@ -86,12 +91,9 @@ namespace
   // Overdrives with no effect for underwater battles, where the game would crash, and their land effect.
   constexpr std::array<std::pair<uint16_t, uint16_t>, 2> LAND_OVERDRIVE_EFFECTS{ { { 0x60DF, 154 }, { 0x60E6, 515 } } };
 
-  // Killer Bee and Yellow Element; Kilika Woods maps start at 0x83.
-  constexpr own_battle_t ALLY_BATTLE{ "klyt00_03", 0x83, 3 };
-  constexpr uint16_t ALLY_MONSTER = MON_LIZARD_01;
-  constexpr uint16_t ALLY_ATTACK = 0x4000;
-  constexpr uint16_t ALLY_SKILL = 0x40A0;
-  constexpr uint16_t ALLY_SKILL_CHANCE_PERCENT = 30;
+  // Allies wait in the last formation slots, which no random encounter uses.
+  constexpr size_t ALLY_SLOT_COUNT = 3;
+  constexpr size_t ALLY_FIRST_SLOT = AEON_FORMATION_SLOT + 1 - ALLY_SLOT_COUNT;
   constexpr uint16_t ALLY_TARGET_CHANCE_PERCENT = 50;
   constexpr int16_t ALLY_FACING_OFFSET = -90;
   // Call is a copy of Move, which the Spectral Keeper's Circles react to, in the first spare
@@ -99,6 +101,14 @@ namespace
   constexpr uint16_t MOVE_COMMAND = 0x3103;
   constexpr uint16_t ALLY_CALL_COMMAND = 0x3130;
   constexpr uint16_t LAST_SPARE_COMMAND = 0x313F;
+  // With ffxrando-hook.dll, Call opens a submenu with a "Call <fiend>" command for each captured
+  // fiend. Those come after the game's commands, with blank names that the hook writes in the game's
+  // language; the hook lists them and treats them as Call. ffxrando_call.txt tells it which is which.
+  constexpr uint16_t FIRST_FIEND_CALL_COMMAND = 0x3140;
+  constexpr size_t FIEND_CALL_NAME_SIZE = 0x40;
+  const std::string FIEND_CALL_LIST_FILE = "ffxrando_call.txt";
+  // The fp texture monsters, so that the hook calls none into a battle that has one already.
+  const std::string FP_TEXTURE_LIST_FILE = "ffxrando_fp.txt";
   // Tidus to Rikku; Tros adds and removes its commands by these indices.
   constexpr uint16_t PARTY_CHARACTER_COUNT = 7;
 
@@ -117,6 +127,8 @@ namespace
   constexpr uint16_t BTL_CHR_SELF = 0xFFF3;
   constexpr uint16_t BTL_CHR_FIRST_MONSTER = 0x14;
   constexpr uint16_t AEON_BTL_CHR = BTL_CHR_FIRST_MONSTER + AEON_FORMATION_SLOT;
+  // Enemies come before the first ally; the allies run to the last slot.
+  constexpr uint16_t ALLY_FIRST_BTL_CHR = BTL_CHR_FIRST_MONSTER + ALLY_FIRST_SLOT;
 
   constexpr uint16_t FUNC_GET_RANDOM = 0x00A9;
   constexpr uint16_t FUNC_CURRENT_BATTLE = 0x7024;
@@ -187,6 +199,8 @@ namespace
   constexpr uint8_t OPCODE_MOD = 0x18;
   constexpr uint8_t OPCODE_RET = 0x3C;
   constexpr uint8_t OPCODE_JMP = 0xB0;
+  // Pops a condition and jumps whatever it is.
+  constexpr uint8_t OPCODE_POP_AND_JMP = 0xD5;
   constexpr uint8_t OPCODE_JMP_IF_TRUE = 0xD6;
   constexpr uint8_t OPCODE_JMP_IF_FALSE = 0xD7;
 
@@ -229,9 +243,10 @@ namespace
     void pushInt( uint16_t value ) { op( OPCODE_PUSHII, value ); }
     void call( uint16_t function, bool keep_result ) { op( keep_result ? OPCODE_CALL : OPCODE_CALLPOPA, function ); }
     void ret() { op( OPCODE_RET ); }
-    void jump( const std::string& label ) { op( OPCODE_JMP, indexOf( label ) ); }
-    void jumpIfFalse( const std::string& label ) { op( OPCODE_JMP_IF_FALSE, indexOf( label ) ); }
-    void jumpIfTrue( const std::string& label ) { op( OPCODE_JMP_IF_TRUE, indexOf( label ) ); }
+    void branch( uint8_t opcode, const std::string& label ) { op( opcode, indexOf( label ) ); }
+    void jump( const std::string& label ) { branch( OPCODE_JMP, label ); }
+    void jumpIfFalse( const std::string& label ) { branch( OPCODE_JMP_IF_FALSE, label ); }
+    void jumpIfTrue( const std::string& label ) { branch( OPCODE_JMP_IF_TRUE, label ); }
     void label( const std::string& name ) { label_addresses_[ name ] = address(); }
     void labelAt( const std::string& name, uint32_t address ) { label_addresses_[ name ] = address; }
 
@@ -344,15 +359,20 @@ namespace
   }
 
   // Pushes whether the current battle is this one.
-  void emitIsBattle( script_assembler_t& a, const own_battle_t& battle )
+  void emitIsBattleId( script_assembler_t& a, uint32_t battle_id )
   {
     a.call( FUNC_CURRENT_BATTLE, true );
-    a.pushInt( battle.map );
+    a.pushInt( static_cast< uint16_t >( battle_id >> 16 ) );
     a.pushInt( 16 );
     a.op( OPCODE_SHIFT_LEFT );
-    a.pushInt( battle.number );
+    a.pushInt( static_cast< uint16_t >( battle_id & 0xFFFF ) );
     a.op( OPCODE_ADD );
     a.op( OPCODE_EQ );
+  }
+
+  void emitIsBattle( script_assembler_t& a, const own_battle_t& battle )
+  {
+    emitIsBattleId( a, static_cast< uint32_t >( battle.map ) << 16 | battle.number );
   }
 
   // In its own battles the aeon runs its usual handler, told apart by battle ID as vanilla does.
@@ -431,7 +451,18 @@ namespace
     }
   }
 
-  // Gives a member its share of the summon's HP. Empty slots have 0 HP.
+  // Jumps to label when chr is one of Necromancy's allies, which may wait beside a lone aeon.
+  void emitJumpIfAlly( script_assembler_t& a, uint16_t chr, const std::string& label )
+  {
+    if (chr < ALLY_FIRST_BTL_CHR)
+      return;
+    a.readProperty( chr, PROP_ONLY_TARGETABLE_BY );
+    a.pushInt( ALLY_CALL_COMMAND );
+    a.op( OPCODE_EQ );
+    a.jumpIfTrue( label );
+  }
+
+  // Gives a member its share of the enemies' HP. Empty slots have 0 HP.
   void emitSummonHp( script_assembler_t& a, const summon_t& summon, uint16_t chr )
   {
     a.pushInt( chr );
@@ -439,8 +470,11 @@ namespace
     a.pushInt( 0 );
     for (uint16_t slot = BTL_CHR_FIRST_MONSTER; slot < firstSummonChr( summon ); slot++)
     {
+      std::string next = "hp_" + std::to_string( chr ) + "_" + std::to_string( slot );
+      emitJumpIfAlly( a, slot, next );
       a.readProperty( slot, PROP_MAX_HP );
       a.op( OPCODE_ADD );
+      a.label( next );
     }
     a.pushInt( SUMMON_HP_FACTOR );
     a.op( OPCODE_MULTIPLY );
@@ -498,8 +532,11 @@ namespace
     a.writeProperty( BTL_CHR_SELF, PROP_STRENGTH, MIN_SUMMON_STRENGTH );
     for (uint16_t slot = BTL_CHR_FIRST_MONSTER; slot < first; slot++)
     {
+      std::string next = "ally_not_matched_" + std::to_string( slot );
+      emitJumpIfAlly( a, slot, next );
       emitMatchStrength( a, slot, PROP_STRENGTH, 1, 1 );
       emitMatchStrength( a, slot, PROP_MAGIC, 3, 4 );
+      a.label( next );
     }
     a.jumpUnless( BTL_CHR_SELF, PROP_STRENGTH, OPCODE_GT, MAX_SUMMON_STRENGTH, "strength_set" );
     a.writeProperty( BTL_CHR_SELF, PROP_STRENGTH, MAX_SUMMON_STRENGTH );
@@ -533,8 +570,13 @@ namespace
       a.writeProperty( chr, PROP_TURN_DELAY, 0 );
     }
     for (uint16_t slot = BTL_CHR_FIRST_MONSTER; slot < first; slot++)
+    {
+      std::string next = "replaced_" + std::to_string( slot );
+      emitJumpIfAlly( a, slot, next );
       for (uint16_t property : PRESENCE)
         a.writeProperty( slot, property, 0 );
+      a.label( next );
+    }
     const aeon_t& leader = *summon.back();
     a.performCommand( BTL_CHR_SELF, leader.summon );
     emitAttack( a, leader.attack );
@@ -592,6 +634,7 @@ namespace
     for (uint16_t slot = BTL_CHR_FIRST_MONSTER; slot < firstSummonChr( summon ); slot++)
     {
       std::string next = "restored_" + std::to_string( slot );
+      emitJumpIfAlly( a, slot, next );
       a.jumpUnless( slot, PROP_HP, OPCODE_GT, 0, next );
       for (uint16_t property : PRESENCE)
         a.writeProperty( slot, property, 1 );
@@ -604,6 +647,15 @@ namespace
     }
     a.label( "others_fight_on" );
     a.ret();
+  }
+
+  // A swap by the hook re-runs every monster's battle start, which would hide a summoned aeon again.
+  // The summon hides the first enemy, which is targetable at battle start.
+  void emitReturnIfSummoned( script_assembler_t& a )
+  {
+    a.jumpUnless( BTL_CHR_FIRST_MONSTER, PROP_TARGETABLE, OPCODE_EQ, 0, "first_start" );
+    a.ret();
+    a.label( "first_start" );
   }
 
   script_extension_t buildAeonExtension( const enemy_data_t& aeon, const summon_t& summon, size_t member )
@@ -626,6 +678,7 @@ namespace
     // Battle start: the usual setup without the overdrive bar, then wait hidden and turnless.
     uint32_t start = a.address();
     emitJumpIfOwnBattle( a, config, "own_start" );
+    emitReturnIfSummoned( a );
     a.raw( init_copy );
     for (uint16_t property : PRESENCE)
       a.writeProperty( BTL_CHR_SELF, property, 0 );
@@ -656,6 +709,39 @@ namespace
     return finish( a, handlers, { { 0, start }, { handlers.on_turn, turn }, { on_hit, hit }, { handlers.on_death, death } } );
   }
 
+  // While an aeon waits in slot 7, a roll calls it and hands it the next turn.
+  void emitSummonerTurn( script_assembler_t& a, const std::string& no_summon )
+  {
+    // Necromancy's waiting allies also fill slot 7, hidden and turnless like a waiting aeon.
+    emitJumpIfAlly( a, AEON_BTL_CHR, no_summon );
+    a.jumpUnless( AEON_BTL_CHR, PROP_GETS_TURNS, OPCODE_EQ, 0, no_summon );
+    a.jumpUnless( AEON_BTL_CHR, PROP_HP, OPCODE_GT, 0, no_summon );
+    a.jumpUnlessChance( SUMMON_CHANCE_PERCENT, no_summon );
+    a.writeProperty( AEON_BTL_CHR, PROP_GETS_TURNS, 1 );
+    a.writeProperty( AEON_BTL_CHR, PROP_TURN_DELAY, 0 );
+    a.ret();
+  }
+
+  // A waiting aeon goes with the summoner, so it cannot hold the battle open.
+  void emitSummonerDeath( script_assembler_t& a )
+  {
+    emitJumpIfAlly( a, AEON_BTL_CHR, "no_waiting_aeon" );
+    a.jumpUnless( AEON_BTL_CHR, PROP_GETS_TURNS, OPCODE_EQ, 0, "no_waiting_aeon" );
+    a.jumpUnless( AEON_BTL_CHR, PROP_HP, OPCODE_GT, 0, "no_waiting_aeon" );
+    a.writeProperty( AEON_BTL_CHR, PROP_HP, 0 );
+    for (uint16_t sister = AEON_BTL_CHR - 2; sister < AEON_BTL_CHR; sister++)
+    {
+      std::string next = "not_waiting_" + std::to_string( sister );
+      emitJumpIfAlly( a, sister, next );
+      a.jumpUnless( sister, PROP_GETS_TURNS, OPCODE_EQ, 0, next );
+      a.jumpUnless( sister, PROP_TARGETABLE, OPCODE_EQ, 0, next );
+      a.jumpUnless( sister, PROP_HP, OPCODE_GT, 0, next );
+      a.writeProperty( sister, PROP_HP, 0 );
+      a.label( next );
+    }
+    a.label( "no_waiting_aeon" );
+  }
+
   script_extension_t buildSummonerExtension( const enemy_data_t& summoner )
   {
     handlers_t handlers = findHandlers( summoner );
@@ -663,42 +749,25 @@ namespace
     script_assembler_t a = extensionAssembler( summoner, handlers );
     a.labelAt( "own_turn", summoner.functionAddress( worker, handlers.on_turn ) );
     a.labelAt( "own_death", summoner.functionAddress( worker, handlers.on_death ) );
-
-    // Turn: while an aeon waits in slot 7, a roll calls it and hands it the next turn.
     uint32_t turn = a.address();
-    a.jumpUnless( AEON_BTL_CHR, PROP_GETS_TURNS, OPCODE_EQ, 0, "own_turn" );
-    a.jumpUnless( AEON_BTL_CHR, PROP_HP, OPCODE_GT, 0, "own_turn" );
-    a.jumpUnlessChance( SUMMON_CHANCE_PERCENT, "own_turn" );
-    a.writeProperty( AEON_BTL_CHR, PROP_GETS_TURNS, 1 );
-    a.writeProperty( AEON_BTL_CHR, PROP_TURN_DELAY, 0 );
-    a.ret();
-
-    // Death: a waiting aeon goes too, so it cannot hold the battle open.
+    emitSummonerTurn( a, "own_turn" );
     uint32_t death = a.address();
-    a.jumpUnless( AEON_BTL_CHR, PROP_GETS_TURNS, OPCODE_EQ, 0, "own_death" );
-    a.jumpUnless( AEON_BTL_CHR, PROP_HP, OPCODE_GT, 0, "own_death" );
-    a.writeProperty( AEON_BTL_CHR, PROP_HP, 0 );
-    for (uint16_t sister = AEON_BTL_CHR - 2; sister < AEON_BTL_CHR; sister++)
-    {
-      std::string next = "not_waiting_" + std::to_string( sister );
-      a.jumpUnless( sister, PROP_GETS_TURNS, OPCODE_EQ, 0, next );
-      a.jumpUnless( sister, PROP_TARGETABLE, OPCODE_EQ, 0, next );
-      a.jumpUnless( sister, PROP_HP, OPCODE_GT, 0, next );
-      a.writeProperty( sister, PROP_HP, 0 );
-      a.label( next );
-    }
+    emitSummonerDeath( a );
     a.jump( "own_death" );
     return finish( a, handlers, { { handlers.on_turn, turn }, { handlers.on_death, death } } );
   }
 
-  // Uses the command on a living enemy: each in slot order gets a chance, then the first one.
+  // Uses the command on a living, targetable enemy, the summoned aeon included: each in slot order
+  // gets a chance, then the first one. Enemies hidden by a summon are untargetable.
   void emitAllyAttack( script_assembler_t& a, uint16_t command )
   {
     for (bool by_chance : { true, false })
-      for (uint16_t slot = BTL_CHR_FIRST_MONSTER; slot < AEON_BTL_CHR; slot++)
+      for (uint16_t slot = BTL_CHR_FIRST_MONSTER; slot <= AEON_BTL_CHR; slot++)
       {
         std::string next = "ally_" + std::to_string( command ) + ( by_chance ? "_roll_" : "_any_" ) + std::to_string( slot );
+        emitJumpIfAlly( a, slot, next );
         a.jumpUnless( slot, PROP_HP, OPCODE_GT, 0, next );
+        a.jumpUnless( slot, PROP_TARGETABLE, OPCODE_EQ, 1, next );
         if (by_chance)
           a.jumpUnlessChance( ALLY_TARGET_CHANCE_PERCENT, next );
         a.performCommand( slot, command );
@@ -719,23 +788,49 @@ namespace
     a.call( FUNC_SET_FACING_ANGLE, false );
   }
 
-  // A function's code without its closing return, so more code can follow it.
-  std::vector<char> bodyWithoutReturn( const enemy_data_t& monster, uint32_t start )
+  bool isBranch( uint8_t opcode )
   {
-    size_t first = monster.scriptCodeStart() + start;
-    size_t last = monster.scriptCodeStart() + functionEnd( monster, start );
-    size_t final_return = 0;
+    return opcode == OPCODE_JMP || opcode == OPCODE_POP_AND_JMP || opcode == OPCODE_JMP_IF_TRUE
+           || opcode == OPCODE_JMP_IF_FALSE;
+  }
+
+  // Emits a copy of a worker function that continues at label "copy_end" instead of returning.
+  // Its jumps go through the jump table, so each is pointed at the copy of its target.
+  void emitFunctionCopy( script_assembler_t& a, const enemy_data_t& monster, size_t worker, uint32_t start )
+  {
+    uint32_t end = functionEnd( monster, start );
+    size_t code_start = monster.scriptCodeStart();
+    const script_worker_t info = monster.scriptWorkers().at( worker );
+    auto copyLabel = [&]( uint32_t address )
+    {
+      if (address < start || address > end)
+        throw std::runtime_error( "monster " + monster.monster_id + " jumps out of its battle start" );
+      return address == end ? std::string( "copy_end" ) : "copy_" + std::to_string( address );
+    };
     for (const script_instruction_t& ins : monster.disassembleScript())
     {
-      if (ins.offset < first || ins.offset >= last || ins.opcode != OPCODE_RET)
+      if (ins.offset < code_start + start || ins.offset >= code_start + end)
         continue;
-      if (final_return != 0)
-        throw std::runtime_error( "monster " + monster.monster_id + " returns early from its battle start" );
-      final_return = ins.offset;
+      uint32_t address = static_cast< uint32_t >( ins.offset - code_start );
+      a.label( copyLabel( address ) );
+      if (ins.opcode == OPCODE_RET)
+      {
+        if (address + 1 != end)
+          a.jump( "copy_end" );
+      }
+      else if (isBranch( ins.opcode ))
+      {
+        if (ins.operand >= info.jump_count)
+          throw std::runtime_error( "monster " + monster.monster_id + " has a jump outside its table" );
+        a.branch( ins.opcode, copyLabel( bytes_mapper_t::read4Bytes( monster.script, info.jump_table_offset + ins.operand * 4 ) ) );
+      }
+      else
+      {
+        size_t length = ins.opcode < 0x80 || ins.opcode == 0xFF ? 1 : 3;
+        a.raw( std::vector<char>( monster.script.begin() + ins.offset, monster.script.begin() + ins.offset + length ) );
+      }
     }
-    if (final_return == 0)
-      throw std::runtime_error( "monster " + monster.monster_id + " has no return in its battle start" );
-    return std::vector<char>( monster.script.begin() + first, monster.script.begin() + final_return );
+    a.label( "copy_end" );
   }
 
   // Adds or removes the call command for every party member.
@@ -752,33 +847,102 @@ namespace
   // A waiting ally is hidden but stays targetable, by the call command alone.
   constexpr std::array<uint16_t, 3> ALLY_WAITING_HIDDEN{ PROP_GETS_TURNS, PROP_VISIBLE_ON_CTB, PROP_VISIBLE };
 
-  // In the ally battle a captured monster waits hidden until the party calls it, then fights the
-  // other enemies and leaves once they are dead, without rewards. Never captured, it waits hidden
-  // and uncallable. Its counters and scenes are skipped there; elsewhere it behaves as usual, but
-  // any kill captures it.
-  script_extension_t buildAllyExtension( const enemy_data_t& ally, uint16_t arena_id )
+  // Jumps to label if any ally slot holds a callable ally: turnless and marked as an event actor.
+  void emitJumpIfAllyWaiting( script_assembler_t& a, const std::string& label )
   {
-    handlers_t handlers = findHandlers( ally );
-    size_t worker = handlers.ai.worker;
-    uint16_t on_hit = handlers.ai.tag_functions[ TAG_ON_HIT ];
-    uint16_t on_targeted = handlers.ai.tag_functions[ TAG_ON_TARGETED ];
-    if (on_hit == NO_FUNCTION || on_targeted == NO_FUNCTION || on_hit == on_targeted)
-      throw std::runtime_error( "monster " + ally.monster_id + " lacks separate hit and targeted handlers" );
-    uint32_t init = ally.functionAddress( worker, 0 );
-    std::vector<char> init_copy = bodyWithoutReturn( ally, init );
-    script_assembler_t a = extensionAssembler( ally, handlers );
-    a.labelAt( "own_start", init );
-    a.labelAt( "own_turn", ally.functionAddress( worker, handlers.on_turn ) );
-    a.labelAt( "own_hit", ally.functionAddress( worker, on_hit ) );
-    a.labelAt( "own_targeted", ally.functionAddress( worker, on_targeted ) );
-    a.labelAt( "own_death", ally.functionAddress( worker, handlers.on_death ) );
+    for (uint16_t slot = ALLY_FIRST_BTL_CHR; slot <= AEON_BTL_CHR; slot++)
+    {
+      std::string next = label + "_not_" + std::to_string( slot );
+      a.jumpUnless( slot, PROP_EVENT_CHR, OPCODE_EQ, 1, next );
+      a.jumpUnless( slot, PROP_GETS_TURNS, OPCODE_EQ, 0, next );
+      a.jump( label );
+      a.label( next );
+    }
+  }
 
+  // The commands the monster's own script uses on the party, so it attacks with its own moves.
+  std::vector<uint16_t> allyCommands( const enemy_data_t& ally )
+  {
+    std::vector<uint16_t> commands;
+    for (const targeted_command_site_t& site : ally.findPartyTargetedCommandSites())
+    {
+      uint16_t command = bytes_mapper_t::read2Bytes( ally.script, site.command_offset );
+      if (std::find( commands.begin(), commands.end(), command ) == commands.end())
+        commands.push_back( command );
+    }
+    if (commands.empty())
+      throw std::runtime_error( "monster " + ally.monster_id + " never attacks the party" );
+    return commands;
+  }
+
+  // Each command is equally likely.
+  void emitAllyTurnAttack( script_assembler_t& a, const std::vector<uint16_t>& commands )
+  {
+    for (size_t i = 0; i + 1 < commands.size(); i++)
+    {
+      std::string next = "attack_choice_" + std::to_string( i + 1 );
+      a.jumpUnlessChance( static_cast< uint16_t >( 100 / ( commands.size() - i ) ), next );
+      emitAllyAttack( a, commands[ i ] );
+      a.label( next );
+    }
+    emitAllyAttack( a, commands.back() );
+  }
+
+  // Jumps to label in the battles where this fiend waits as an ally. It is never also an enemy there.
+  void emitJumpIfAllyBattle( script_assembler_t& a, const std::vector<uint32_t>& battles, const std::string& label )
+  {
+    for (uint32_t battle : battles)
+    {
+      emitIsBattleId( a, battle );
+      a.jumpIfTrue( label );
+    }
+  }
+
+  // Jumps to label unless chr carries the ally mark, which allies set at battle start.
+  void emitJumpUnlessAlly( script_assembler_t& a, uint16_t chr, const std::string& label )
+  {
+    a.jumpUnless( chr, PROP_ONLY_TARGETABLE_BY, OPCODE_EQ, ALLY_CALL_COMMAND, label );
+  }
+
+  struct ally_handlers_t
+  {
+    uint16_t on_hit;
+    uint16_t on_targeted;
+    size_t worker;
+    uint32_t init;
+    std::vector<uint16_t> commands;
+  };
+
+  ally_handlers_t allyHandlers( const enemy_data_t& fiend, const handlers_t& handlers )
+  {
+    ally_handlers_t ally{};
+    ally.on_hit = handlers.ai.tag_functions[ TAG_ON_HIT ];
+    ally.on_targeted = handlers.ai.tag_functions[ TAG_ON_TARGETED ];
+    if (ally.on_hit == NO_FUNCTION || ally.on_targeted == NO_FUNCTION || ally.on_hit == ally.on_targeted)
+      throw std::runtime_error( "monster " + fiend.monster_id + " lacks separate hit and targeted handlers" );
+    ally.worker = handlers.ai.worker;
+    ally.init = fiend.functionAddress( handlers.ai.worker, 0 );
+    ally.commands = allyCommands( fiend );
+    return ally;
+  }
+
+  // In an ally slot a captured fiend waits hidden until the party calls it, without rewards. Never
+  // captured, it waits hidden and uncallable. Both carry the ally mark.
+  uint32_t emitAllyStart( script_assembler_t& a, const enemy_data_t& fiend, const ally_handlers_t& ally,
+                          uint16_t arena_id, const std::vector<uint32_t>& battles )
+  {
     uint32_t start = a.address();
-    emitIsBattle( a, ALLY_BATTLE );
-    a.jumpIfFalse( "own_start" );
-    a.raw( init_copy );
+    // A swap by the hook re-runs every battle start; the mark shows this one already ran.
+    a.jumpUnless( BTL_CHR_SELF, PROP_ONLY_TARGETABLE_BY, OPCODE_EQ, ALLY_CALL_COMMAND, "first_start" );
+    a.ret();
+    a.label( "first_start" );
+    emitJumpIfAllyBattle( a, battles, "ally_start" );
+    a.jump( "own_start" );
+    a.label( "ally_start" );
+    emitFunctionCopy( a, fiend, ally.worker, ally.init );
     for (uint16_t reward : REWARDS)
       a.writeProperty( BTL_CHR_SELF, reward, 0 );
+    a.writeProperty( BTL_CHR_SELF, PROP_ONLY_TARGETABLE_BY, ALLY_CALL_COMMAND );
     a.pushInt( arena_id );
     a.call( FUNC_GET_ARENA_CAPTURES, true );
     a.pushInt( 0 );
@@ -788,18 +952,24 @@ namespace
       a.writeProperty( BTL_CHR_SELF, property, 0 );
     a.ret();
     a.label( "captured" );
+    // The first ally to wait offers the call; the others find it offered.
+    emitJumpIfAllyWaiting( a, "call_offered" );
+    emitPartyCallCommand( a, FUNC_ADD_COMMAND );
+    a.label( "call_offered" );
     for (uint16_t property : ALLY_WAITING_HIDDEN)
       a.writeProperty( BTL_CHR_SELF, property, 0 );
     a.writeProperty( BTL_CHR_SELF, PROP_EVENT_CHR, 1 );
-    a.writeProperty( BTL_CHR_SELF, PROP_ONLY_TARGETABLE_BY, ALLY_CALL_COMMAND );
-    emitPartyCallCommand( a, FUNC_ADD_COMMAND );
     a.ret();
+    return start;
+  }
 
+  // A called ally fights the enemies with its own moves and leaves once they are dead.
+  uint32_t emitAllyTurn( script_assembler_t& a, const ally_handlers_t& ally )
+  {
     uint32_t turn = a.address();
-    emitIsBattle( a, ALLY_BATTLE );
-    a.jumpIfFalse( "own_turn" );
+    emitJumpUnlessAlly( a, BTL_CHR_SELF, "enemy_turn" );
     emitFaceEnemies( a );
-    for (uint16_t slot = BTL_CHR_FIRST_MONSTER; slot < AEON_BTL_CHR; slot++)
+    for (uint16_t slot = BTL_CHR_FIRST_MONSTER; slot < ALLY_FIRST_BTL_CHR; slot++)
     {
       a.readProperty( slot, PROP_HP );
       a.pushInt( 0 );
@@ -809,20 +979,15 @@ namespace
     a.writeProperty( BTL_CHR_SELF, PROP_HP, 0 );
     a.ret();
     a.label( "enemies_left" );
-    a.jumpUnlessChance( ALLY_SKILL_CHANCE_PERCENT, "basic_attack" );
-    emitAllyAttack( a, ALLY_SKILL );
-    a.label( "basic_attack" );
-    emitAllyAttack( a, ALLY_ATTACK );
+    emitAllyTurnAttack( a, ally.commands );
+    return turn;
+  }
 
-    uint32_t hit = a.address();
-    emitIsBattle( a, ALLY_BATTLE );
-    a.jumpIfFalse( "own_hit" );
-    a.ret();
-
-    // A command without damage, like the call, runs only the targeted handler, as the Circles show.
+  // A command without damage, like the call, runs only the targeted handler, as the Circles show.
+  uint32_t emitAllyTargeted( script_assembler_t& a )
+  {
     uint32_t targeted = a.address();
-    emitIsBattle( a, ALLY_BATTLE );
-    a.jumpIfFalse( "own_targeted" );
+    emitJumpUnlessAlly( a, BTL_CHR_SELF, "own_targeted" );
     a.call( FUNC_USED_COMMAND, true );
     a.pushInt( ALLY_CALL_COMMAND );
     a.op( OPCODE_EQ );
@@ -830,17 +995,42 @@ namespace
     a.jumpUnless( BTL_CHR_SELF, PROP_GETS_TURNS, OPCODE_EQ, 0, "targeted_done" );
     for (uint16_t property : ALLY_WAITING_HIDDEN)
       a.writeProperty( BTL_CHR_SELF, property, 1 );
+    // Untargetable, so the party's cursor never starts on it; the hook DLL lets enemies hit it.
+    a.writeProperty( BTL_CHR_SELF, PROP_TARGETABLE, 0 );
     a.writeProperty( BTL_CHR_SELF, PROP_EVENT_CHR, 0 );
     a.writeProperty( BTL_CHR_SELF, PROP_TURN_DELAY, 0 );
     emitFaceEnemies( a );
+    // One fiend at a time: the call comes back when this one dies.
     emitPartyCallCommand( a, FUNC_REMOVE_COMMAND );
     a.label( "targeted_done" );
     a.ret();
+    return targeted;
+  }
 
-    // Killed as an enemy, it counts as captured whatever the weapon. As the ally it never counts.
-    uint32_t death = a.address();
-    emitIsBattle( a, ALLY_BATTLE );
-    a.jumpIfTrue( "own_death" );
+  // The last enemy to die takes the allies along, so the battle can end. A dying enemy's HP is 0.
+  void emitAlliesLeave( script_assembler_t& a )
+  {
+    for (uint16_t slot = BTL_CHR_FIRST_MONSTER; slot < ALLY_FIRST_BTL_CHR; slot++)
+    {
+      a.readProperty( slot, PROP_HP );
+      a.pushInt( 0 );
+      a.op( OPCODE_GT );
+      a.jumpIfTrue( "allies_stay" );
+    }
+    for (uint16_t slot = ALLY_FIRST_BTL_CHR; slot <= AEON_BTL_CHR; slot++)
+    {
+      std::string next = "ally_left_" + std::to_string( slot );
+      emitJumpUnlessAlly( a, slot, next );
+      a.writeProperty( slot, PROP_HP, 0 );
+      a.label( next );
+    }
+    a.label( "allies_stay" );
+  }
+
+  // Killed as an enemy, a fiend counts as captured whatever the weapon. A Capture weapon's kill is
+  // counted by the game already.
+  void emitCapture( script_assembler_t& a, uint16_t arena_id )
+  {
     a.jumpUnless( BTL_CHR_SELF, PROP_WAS_CAPTURED, OPCODE_EQ, 0, "own_death" );
     a.pushInt( arena_id );
     a.call( FUNC_GET_ARENA_CAPTURES, true );
@@ -849,30 +1039,96 @@ namespace
     a.jumpIfFalse( "own_death" );
     a.pushInt( arena_id );
     a.call( FUNC_INCREMENT_ARENA_CAPTURES, false );
-    a.jump( "own_death" );
-    return finish( a, handlers, { { 0, start }, { handlers.on_turn, turn }, { on_hit, hit },
-                                  { on_targeted, targeted }, { handlers.on_death, death } } );
   }
 
-  // In the ally battle, the last enemy to die takes the ally along. A dying enemy's HP is 0.
-  script_extension_t buildAllyLeavesExtension( const enemy_data_t& enemy )
+  // As an enemy a fiend acts as usual, may summon, takes the allies along when it dies last and
+  // counts as captured. In ally_battles it is an ally instead; its counters and scenes are skipped.
+  script_extension_t buildFiendExtension( const enemy_data_t& fiend, uint16_t arena_id,
+                                          const std::vector<uint32_t>& ally_battles, bool summoner )
   {
-    handlers_t handlers = findHandlers( enemy );
-    script_assembler_t a = extensionAssembler( enemy, handlers );
-    a.labelAt( "own_death", enemy.functionAddress( handlers.ai.worker, handlers.on_death ) );
-    uint32_t death = a.address();
-    emitIsBattle( a, ALLY_BATTLE );
-    a.jumpIfFalse( "own_death" );
-    for (uint16_t slot = BTL_CHR_FIRST_MONSTER; slot < AEON_BTL_CHR; slot++)
+    handlers_t handlers = findHandlers( fiend );
+    size_t worker = handlers.ai.worker;
+    std::optional<ally_handlers_t> ally;
+    if (!ally_battles.empty())
+      ally = allyHandlers( fiend, handlers );
+    script_assembler_t a = extensionAssembler( fiend, handlers );
+    a.labelAt( "own_death", fiend.functionAddress( worker, handlers.on_death ) );
+    a.labelAt( "own_turn", fiend.functionAddress( worker, handlers.on_turn ) );
+    std::vector<std::pair<size_t, uint32_t>> entries;
+    if (ally)
     {
-      a.readProperty( slot, PROP_HP );
-      a.pushInt( 0 );
-      a.op( OPCODE_GT );
-      a.jumpIfTrue( "own_death" );
+      a.labelAt( "own_start", fiend.functionAddress( worker, 0 ) );
+      a.labelAt( "own_hit", fiend.functionAddress( worker, ally->on_hit ) );
+      a.labelAt( "own_targeted", fiend.functionAddress( worker, ally->on_targeted ) );
+      entries.emplace_back( 0, emitAllyStart( a, fiend, *ally, arena_id, ally_battles ) );
+      entries.emplace_back( handlers.on_turn, emitAllyTurn( a, *ally ) );
+      uint32_t hit = a.address();
+      emitJumpUnlessAlly( a, BTL_CHR_SELF, "own_hit" );
+      a.ret();
+      entries.emplace_back( ally->on_hit, hit );
+      entries.emplace_back( ally->on_targeted, emitAllyTargeted( a ) );
     }
-    a.writeProperty( AEON_BTL_CHR, PROP_HP, 0 );
+    if (summoner)
+    {
+      uint32_t enemy_turn = a.address();
+      a.label( "enemy_turn" );
+      emitSummonerTurn( a, "own_turn" );
+      if (!ally)
+        entries.emplace_back( handlers.on_turn, enemy_turn );
+    }
+    else
+      a.labelAt( "enemy_turn", fiend.functionAddress( worker, handlers.on_turn ) );
+    uint32_t death = a.address();
+    // An ally never counts, and skips its own death handler, which may counter like Behemoth's Meteor.
+    // A called one gives the call back while a captured fiend still waits.
+    emitJumpUnlessAlly( a, BTL_CHR_SELF, "enemy_death" );
+    emitJumpIfAllyWaiting( a, "offer_call_again" );
+    a.ret();
+    a.label( "offer_call_again" );
+    emitPartyCallCommand( a, FUNC_ADD_COMMAND );
+    a.ret();
+    a.label( "enemy_death" );
+    emitAlliesLeave( a );
+    if (summoner)
+      emitSummonerDeath( a );
+    emitCapture( a, arena_id );
     a.jump( "own_death" );
-    return finish( a, handlers, { { handlers.on_death, death } } );
+    entries.emplace_back( handlers.on_death, death );
+    return finish( a, handlers, std::move( entries ) );
+  }
+
+  struct map_range_t
+  {
+    const char* prefix;
+    uint16_t first;
+    uint16_t last_index;
+  };
+
+  // Battle map numbers by file prefix, from Karifean's FFX data parser.
+  constexpr std::array<map_range_t, 29> MAP_RANGES{ {
+    { "znkd", 0x000A, 14 }, { "bjyt", 0x001E, 12 }, { "cdsp", 0x0032, 8 }, { "bsil", 0x0041, 7 },
+    { "slik", 0x005F, 11 }, { "klyt", 0x0083, 12 }, { "lchb", 0x00A5, 18 }, { "mihn", 0x00D2, 8 },
+    { "kino", 0x00DC, 9 }, { "genk", 0x00F5, 16 }, { "kami", 0x012C, 4 }, { "mcfr", 0x0136, 14 },
+    { "maca", 0x014A, 5 }, { "mcyt", 0x0154, 7 }, { "bika", 0x015E, 4 }, { "azit", 0x0168, 7 },
+    { "hiku", 0x017C, 21 }, { "stbv", 0x0195, 1 }, { "bvyt", 0x019A, 13 }, { "nagi", 0x01A9, 7 },
+    { "lmyt", 0x01BD, 2 }, { "mtgz", 0x01E5, 11 }, { "zkrn", 0x01F4, 6 }, { "dome", 0x0203, 7 },
+    { "ssbt", 0x0235, 4 }, { "sins", 0x0244, 9 }, { "omeg", 0x024E, 1 }, { "zzzz", 0x0259, 3 },
+    { "tori", 0x0262, 3 },
+  } };
+
+  // The ID the game gives a battle file such as klyt00_03: map number << 16 | battle number.
+  std::optional<uint32_t> battleId( const std::string& name )
+  {
+    if (name.size() != 9 || name[ 6 ] != '_' || !std::isdigit( static_cast< unsigned char >( name[ 4 ] ) ) ||
+         !std::isdigit( static_cast< unsigned char >( name[ 5 ] ) ) || !std::isdigit( static_cast< unsigned char >( name[ 7 ] ) ) ||
+         !std::isdigit( static_cast< unsigned char >( name[ 8 ] ) ))
+      return std::nullopt;
+    uint16_t index = static_cast< uint16_t >( std::stoi( name.substr( 4, 2 ) ) );
+    uint16_t number = static_cast< uint16_t >( std::stoi( name.substr( 7, 2 ) ) );
+    for (const map_range_t& range : MAP_RANGES)
+      if (name.compare( 0, 4, range.prefix ) == 0 && index <= range.last_index)
+        return static_cast< uint32_t >( range.first + index ) << 16 | number;
+    return std::nullopt;
   }
 
   // A command record's text fields: an offset into the strings after the records, then a key the
@@ -881,6 +1137,10 @@ namespace
   constexpr size_t COMMAND_NAME_FIELD = 0x00;
   constexpr size_t COMMAND_EMPTY_TEXT_FIELD = 0x04;
   constexpr size_t COMMAND_HELP_FIELD = 0x08;
+  // Menu flags; 0x01 puts the command in the top menu.
+  constexpr size_t COMMAND_MENU_FLAGS_FIELD = 0x16;
+  // The strings' offset from the records, after the record size in the kernel header.
+  constexpr size_t KERNEL_STRINGS_OFFSET = 0x0E;
 
   struct call_text_t
   {
@@ -1018,8 +1278,39 @@ namespace
     return result;
   }
 
-  // command.bin with Call, by kernel folder: the base one and every language's.
-  std::map<std::string, std::vector<char>> callCommandFiles()
+  // Appends a copy of Call for each fiend, with a blank name after the strings. Each keeps Call's
+  // target list, in its submenu fields, but not its place in the top menu.
+  std::vector<char> withFiendCallCommands( const std::vector<char>& bytes, const std::string& path, size_t fiends )
+  {
+    kernel_layout_t layout = kernelLayout( bytes, path );
+    if (FIRST_FIEND_CALL_COMMAND != COMMAND_BASE_ID + layout.count)
+      throw std::runtime_error( path + " does not end at the first fiend call command" );
+    size_t added = fiends * layout.record_size;
+    size_t strings_offset = bytes_mapper_t::read2Bytes( bytes, KERNEL_STRINGS_OFFSET ) + added;
+    size_t first_name = bytes.size() - layout.strings;
+    if (strings_offset > UINT16_MAX || first_name + fiends * FIEND_CALL_NAME_SIZE > UINT16_MAX)
+      throw std::runtime_error( path + " has no room for " + std::to_string( fiends ) + " fiend call commands" );
+
+    auto strings = bytes.begin() + static_cast< std::ptrdiff_t >( layout.strings );
+    std::vector<char> result( bytes.begin(), strings );
+    size_t call = recordOffset( layout, ALLY_CALL_COMMAND );
+    for (size_t i = 0; i < fiends; i++)
+    {
+      size_t record = result.size();
+      result.insert( result.end(), bytes.begin() + static_cast< std::ptrdiff_t >( call ),
+                     bytes.begin() + static_cast< std::ptrdiff_t >( call + layout.record_size ) );
+      bytes_mapper_t::write2Bytes( result, record + COMMAND_NAME_FIELD, static_cast< int >( first_name + i * FIEND_CALL_NAME_SIZE ) );
+      result[ record + COMMAND_MENU_FLAGS_FIELD ] = 0;
+    }
+    result.insert( result.end(), strings, bytes.end() );
+    result.resize( result.size() + fiends * FIEND_CALL_NAME_SIZE, 0 );
+    bytes_mapper_t::write2Bytes( result, KERNEL_LAST_INDEX_OFFSET, static_cast< int >( layout.count - 1 + fiends ) );
+    bytes_mapper_t::write2Bytes( result, KERNEL_STRINGS_OFFSET, static_cast< int >( strings_offset ) );
+    return result;
+  }
+
+  // command.bin with Call and the fiend calls, by kernel folder: the base one and every language's.
+  std::map<std::string, std::vector<char>> callCommandFiles( size_t fiends )
   {
     std::vector<std::pair<std::string, const call_text_t*>> folders{ { BATTLE_KERNEL_FOLDER, nullptr } };
     for (const auto& [locale, folder] : LOCALIZATIONS)
@@ -1031,7 +1322,7 @@ namespace
     for (const auto& [folder, text] : folders)
     {
       std::string path = INPUT_FOLDER + folder + "command.bin";
-      files[ folder ] = withCallCommand( bytes_mapper_t::fileToBytes( path ), path, text );
+      files[ folder ] = withFiendCallCommands( withCallCommand( bytes_mapper_t::fileToBytes( path ), path, text ), path, fiends );
     }
     return files;
   }
@@ -1148,8 +1439,8 @@ namespace
     return enemies;
   }
 
-  // Beside the party's line, past its outermost member on one side.
-  position_t besideParty( const std::vector<position_t>& party, const std::vector<position_t>& enemies )
+  // Beside the party's line, past its outermost member on one side; later ones stand further out.
+  position_t besideParty( const std::vector<position_t>& party, const std::vector<position_t>& enemies, size_t index )
   {
     position_t middle = middleOf( party );
     position_t enemy_middle = middleOf( enemies );
@@ -1162,8 +1453,9 @@ namespace
     for (const position_t& member : party)
       reach = std::max( reach, ( member[ 0 ] - middle[ 0 ] ) * side_x + ( member[ 2 ] - middle[ 2 ] ) * side_z );
     position_t position = middle;
-    position[ 0 ] += side_x * ( reach + SUMMON_SPACING );
-    position[ 2 ] += side_z * ( reach + SUMMON_SPACING );
+    float offset = reach + SUMMON_SPACING * static_cast< float >( index + 1 );
+    position[ 0 ] += side_x * offset;
+    position[ 2 ] += side_z * offset;
     return position;
   }
 
@@ -1215,8 +1507,9 @@ namespace
     }
   }
 
-  // The ally takes the position after the enemies' in every battle area, beside the party.
-  void addAllyPosition( std::vector<char>& areas, size_t present )
+  // Monsters take positions in slot order, so the allies' go right after the enemies' in every
+  // battle area, side by side beside the party; a summon's positions move up behind them.
+  void addAllyPositions( std::vector<char>& areas, size_t present, size_t allies )
   {
     for (const area_positions_t& area : readAreas( areas ))
     {
@@ -1224,10 +1517,12 @@ namespace
       std::vector<position_t> switched = readPositions( areas, area.header, AREA_MONSTER_SWITCH_POSITIONS_POINTER, area.count );
       std::vector<position_t> present_enemies( enemies.begin(), enemies.begin() + present );
       position_t switched_middle = middleOf( std::vector<position_t>( switched.begin(), switched.begin() + present ) );
-      enemies.resize( std::max( area.count, present + 1 ) );
-      switched.resize( enemies.size(), switched_middle );
-      enemies[ present ] = besideParty( area.party, present_enemies );
-      switched[ present ] = switched_middle;
+      for (size_t i = 0; i < allies; i++)
+      {
+        auto at = static_cast< std::ptrdiff_t >( present + i );
+        enemies.insert( enemies.begin() + at, besideParty( area.party, present_enemies, i ) );
+        switched.insert( switched.begin() + at, switched_middle );
+      }
       writeMonsterPositions( areas, area.header, enemies, switched );
     }
   }
@@ -1239,8 +1534,9 @@ namespace
     return found != offsets.end() && found->second + 4 <= table.size() && bytes_mapper_t::read4Bytes( table, found->second ) == size;
   }
 
-  // The encounter file with its areas chunk replaced by a longer one.
-  std::vector<char> withAreas( const encounter_file_t& encounter, const std::vector<char>& areas )
+  // Replaces the encounter's areas chunk by a longer one. The chunks are read again, so a later
+  // change sees this one.
+  void replaceAreas( encounter_file_t& encounter, const std::vector<char>& areas )
   {
     const chunk_t& chunk = encounter.chunks.at( ENCOUNTER_AREAS_CHUNK );
     std::vector<char> bytes = encounter.bytes;
@@ -1254,7 +1550,9 @@ namespace
     }
     bytes.erase( bytes.begin() + chunk.initial_offset, bytes.begin() + chunk_end );
     bytes.insert( bytes.begin() + chunk.initial_offset, areas.begin(), areas.end() );
-    return bytes;
+    encounter.bytes = std::move( bytes );
+    auto chunk_count = static_cast< uint16_t >( bytes_mapper_t::read4Bytes( encounter.bytes, 0 ) );
+    encounter.chunks = bytes_mapper_t::bytesToChunks( encounter.bytes, chunk_count, 4 );
   }
 }
 
@@ -1300,12 +1598,12 @@ std::set<uint16_t> randomizer_t::prepareSummoners()
   for (int id : ids)
   {
     enemy_data_t& enemy = *data_pack.enemy_data.at( id );
-    // A monster takes one script extension; the ally battle's ones come first.
+    // Aeons already have their extensions.
     if (pending_script_extensions.count( id ) > 0 || !isAbilityRandomizable( enemy ) || uniform<uint16_t>( 0, 99 ) >= SUMMONER_CHANCE_PERCENT)
       continue;
     try
     {
-      pending_script_extensions[ id ] = buildSummonerExtension( enemy );
+      buildSummonerExtension( enemy );
       summoners.insert( static_cast< uint16_t >( id ) );
       printf( "Monster %s can summon\n", enemy.monster_id.c_str() );
     }
@@ -1354,12 +1652,14 @@ bool randomizer_t::makeRoomForSummon( encounter_file_t& encounter, size_t presen
     return false;
   std::vector<char> areas = encounter.chunks.at( ENCOUNTER_AREAS_CHUNK ).data;
   addSummonPositions( areas, present, summon_size );
-  encounter.bytes = withAreas( encounter, areas );
+  replaceAreas( encounter, areas );
   changeFileSize( file, encounter.bytes.size() );
   return true;
 }
 
-// Necromancy goes first: its battle then has no free slot 7 for a summon.
+// A battle gets a summon when one of its enemies can summon one, and Necromancy's allies may wait in
+// the ally slots the summon leaves. Fiends carry the summoner's code in their own extension, since
+// a monster takes only one.
 void randomizer_t::addBattleScripts()
 {
   if (!options_pack.necromancy && !options_pack.enemies_summon)
@@ -1373,104 +1673,224 @@ void randomizer_t::addBattleScripts()
     std::cerr << "Necromancy and enemy summons skipped: " << e.what() << std::endl;
     return;
   }
-  if (options_pack.necromancy)
-    addAlly();
+  std::vector<std::vector<uint16_t>> summons;
+  std::set<uint16_t> summoners;
   if (options_pack.enemies_summon)
-    addEnemySummons();
-}
+  {
+    summons = prepareSummons();
+    summoners = prepareSummoners();
+  }
+  std::set<uint16_t> fiends;
+  std::vector<uint16_t> allies;
+  std::map<std::string, std::vector<char>> command_files;
+  bool necromancy = options_pack.necromancy && prepareAllies( summoners, fiends, allies, command_files );
 
-void randomizer_t::addEnemySummons()
-{
-  std::vector<std::vector<uint16_t>> summons = prepareSummons();
-  std::set<uint16_t> summoners = prepareSummoners();
-
+  std::map<uint16_t, std::vector<uint32_t>> ally_battles;
+  size_t battles = 0;
   for (encounter_file_t* encounter : data_pack.encounter_files)
   {
-    std::vector<uint16_t>& ids = encounter->formation->monster_ids;
-    if (std::none_of( ids.begin(), ids.end(), [ & ]( uint16_t id ) { return summoners.count( id ) > 0; } ))
-      continue;
-    auto is_empty = []( uint16_t id ) { return id == EMPTY_FORMATION_SLOT; };
-    std::vector<std::vector<uint16_t>> fitting;
-    for (const std::vector<uint16_t>& summon : summons)
-      if (std::all_of( ids.end() - summon.size(), ids.end(), is_empty ))
-        fitting.push_back( summon );
-    if (fitting.empty())
-      continue;
-    std::vector<uint16_t> summon = randomElement( fitting );
-    size_t present = ids.size() - std::count_if( ids.begin(), ids.end(), is_empty );
-    if (!makeRoomForSummon( *encounter, present, summon.size() ))
-      continue;
-    std::copy( summon.begin(), summon.end(), ids.end() - summon.size() );
-    encounter->writeFormationData();
-    std::string folder = OUTPUT_FOLDER + prefix + BTL_FOLDER + encounter->name;
-    std::filesystem::create_directories( folder );
-    encounter->writeBytesToNewFile( encounter->bytes, folder + "/" + encounter->name + ".bin" );
-    printf( "Encounter %s can summon monster %d\n", encounter->name.c_str(), summon.back() );
+    size_t summon_size = addSummonTo( *encounter, summons, summoners );
+    if (necromancy && addAlliesTo( *encounter, allies, fiends, ally_battles, summon_size ))
+      battles++;
   }
-}
-
-// Puts the ally in slot 7 of its battle, beside the party. The other enemies' death handlers must
-// all take it along, because an ally that was never captured waits hidden and takes no turns.
-void randomizer_t::addAlly()
-{
-  if (!isArenaFiend( ALLY_MONSTER ) || !isAbilityRandomizable( *data_pack.enemy_data.at( ALLY_MONSTER ) ))
+  for (uint16_t monster : fiends)
   {
-    std::cerr << "Ally skipped: monster " << ALLY_MONSTER << " is not a capturable random encounter fiend" << std::endl;
+    const enemy_data_t& enemy = *data_pack.enemy_data.at( monster );
+    bool summoner = summoners.count( monster ) > 0;
+    pending_script_extensions[ monster ] = buildFiendExtension( enemy, enemy.stats_data->arena_id, ally_battles[ monster ], summoner );
+  }
+  for (uint16_t monster : summoners)
+    if (fiends.count( monster ) == 0)
+      pending_script_extensions[ monster ] = buildSummonerExtension( *data_pack.enemy_data.at( monster ) );
+  if (!necromancy)
     return;
-  }
-  auto found = std::find_if( data_pack.encounter_files.begin(), data_pack.encounter_files.end(),
-                             []( const encounter_file_t* encounter ) { return encounter->name == ALLY_BATTLE.name; } );
-  if (found == data_pack.encounter_files.end())
-  {
-    std::cerr << "Ally skipped: battle " << ALLY_BATTLE.name << " is not loaded" << std::endl;
-    return;
-  }
-  encounter_file_t& encounter = **found;
-  std::vector<uint16_t>& ids = encounter.formation->monster_ids;
-  size_t present = ids.size() - std::count( ids.begin(), ids.end(), EMPTY_FORMATION_SLOT );
-  std::string file = encounter.name + ".bin";
-  // Its script would make an enemy of the same kind act as an ally too.
-  bool ally_among_enemies = std::count( ids.begin(), ids.end(), ALLY_MONSTER ) > 0;
-  if (ids.at( AEON_FORMATION_SLOT ) != EMPTY_FORMATION_SLOT || present == 0 || ally_among_enemies ||
-       present > monsterPositionCapacity( encounter ) || !sizeIsListed( file_size_table, file_size_offsets, file, encounter.bytes.size() ))
-  {
-    std::cerr << "Ally skipped: battle " << ALLY_BATTLE.name << " has no room for it" << std::endl;
-    return;
-  }
-  std::map<uint16_t, script_extension_t> extensions;
-  std::map<std::string, std::vector<char>> command_files;
-  try
-  {
-    command_files = callCommandFiles();
-    const enemy_data_t& ally = *data_pack.enemy_data.at( ALLY_MONSTER );
-    extensions[ ALLY_MONSTER ] = buildAllyExtension( ally, ally.stats_data->arena_id );
-    for (uint16_t id : ids)
-      if (id != EMPTY_FORMATION_SLOT && extensions.count( id ) == 0)
-        extensions[ id ] = buildAllyLeavesExtension( *data_pack.enemy_data.at( id ) );
-  }
-  catch (const std::exception& e)
-  {
-    std::cerr << "Ally skipped: " << e.what() << std::endl;
-    return;
-  }
-  for (auto& [id, extension] : extensions)
-    pending_script_extensions[ id ] = std::move( extension );
-  std::vector<char> areas = encounter.chunks.at( ENCOUNTER_AREAS_CHUNK ).data;
-  addAllyPosition( areas, present );
-  encounter.bytes = withAreas( encounter, areas );
-  changeFileSize( file, encounter.bytes.size() );
-  ids.at( AEON_FORMATION_SLOT ) = ALLY_MONSTER;
-  encounter.writeFormationData();
-  std::string folder = OUTPUT_FOLDER + prefix + BTL_FOLDER + encounter.name;
-  std::filesystem::create_directories( folder );
-  encounter.writeBytesToNewFile( encounter.bytes, folder + "/" + file );
   for (const auto& [kernel_folder, bytes] : command_files)
   {
     std::string output = OUTPUT_FOLDER + prefix + kernel_folder;
     std::filesystem::create_directories( output );
     bytes_mapper_t::writeBytesToNewFile( bytes, output + "command.bin" );
   }
-  printf( "Encounter %s has monster %d as an ally\n", encounter.name.c_str(), ALLY_MONSTER );
+  writeFiendCallList( allies );
+  writeFpTextureList();
+  printf( "%zu fiends can be allies; %zu battles have allies waiting\n", allies.size(), battles );
+}
+
+// For ffxrando-hook.dll: a line per fiend call command, with the fiend and its arena index, in hex.
+void randomizer_t::writeFiendCallList( const std::vector<uint16_t>& allies ) const
+{
+  std::ofstream list( OUTPUT_FOLDER + FIEND_CALL_LIST_FILE, std::ios::trunc );
+  for (size_t i = 0; i < allies.size(); i++)
+  {
+    uint16_t monster = allies[ i ];
+    list << std::hex << FIRST_FIEND_CALL_COMMAND + i << " " << monster << " "
+         << data_pack.enemy_data.at( monster )->stats_data->arena_id << "\n";
+  }
+  if (!list)
+    throw std::runtime_error( "could not write " + OUTPUT_FOLDER + FIEND_CALL_LIST_FILE );
+}
+
+// For ffxrando-hook.dll: a line per monster whose model has fp textures, in hex.
+void randomizer_t::writeFpTextureList() const
+{
+  std::ofstream list( OUTPUT_FOLDER + FP_TEXTURE_LIST_FILE, std::ios::trunc );
+  for (uint16_t monster : fp_texture_monsters)
+    list << std::hex << monster << "\n";
+  if (!list)
+    throw std::runtime_error( "could not write " + OUTPUT_FOLDER + FP_TEXTURE_LIST_FILE );
+}
+
+// The monster numbers whose model folder (mNNN) has an fp folder.
+static std::set<uint16_t> fpTextureMonsters()
+{
+  std::filesystem::path models = INPUT_FOLDER + MONSTER_MODEL_FOLDER;
+  if (!std::filesystem::is_directory( models ))
+    throw std::runtime_error( "no monster models in " + models.string() + "; extract input/ from FFX_Data.vbf again" );
+  std::set<uint16_t> monsters;
+  for (const auto& entry : std::filesystem::directory_iterator( models ))
+  {
+    std::string name = entry.path().filename().string();
+    bool numbered = name.size() > 1 && name[ 0 ] == 'm' &&
+                    std::all_of( name.begin() + 1, name.end(), []( char c ) { return std::isdigit( static_cast< unsigned char >( c ) ) != 0; } );
+    if (numbered && std::filesystem::is_directory( entry.path() / "fp" ))
+      monsters.insert( static_cast< uint16_t >( std::stoi( name.substr( 1 ) ) ) );
+  }
+  return monsters;
+}
+
+// Places a summon in the last formation slots when an enemy can summon it; returns its size, or 0.
+size_t randomizer_t::addSummonTo( encounter_file_t& encounter, const std::vector<std::vector<uint16_t>>& summons,
+                                const std::set<uint16_t>& summoners )
+{
+  std::vector<uint16_t>& ids = encounter.formation->monster_ids;
+  if (std::none_of( ids.begin(), ids.end(), [ & ]( uint16_t id ) { return summoners.count( id ) > 0; } ))
+    return 0;
+  auto is_empty = []( uint16_t id ) { return id == EMPTY_FORMATION_SLOT; };
+  std::vector<std::vector<uint16_t>> fitting;
+  for (const std::vector<uint16_t>& summon : summons)
+    if (std::all_of( ids.end() - summon.size(), ids.end(), is_empty ))
+      fitting.push_back( summon );
+  if (fitting.empty())
+    return 0;
+  std::vector<uint16_t> summon = randomElement( fitting );
+  size_t present = ids.size() - std::count_if( ids.begin(), ids.end(), is_empty );
+  if (!makeRoomForSummon( encounter, present, summon.size() ))
+    return 0;
+  std::copy( summon.begin(), summon.end(), ids.end() - summon.size() );
+  encounter.writeFormationData();
+  std::string folder = OUTPUT_FOLDER + prefix + BTL_FOLDER + encounter.name;
+  std::filesystem::create_directories( folder );
+  encounter.writeBytesToNewFile( encounter.bytes, folder + "/" + encounter.name + ".bin" );
+  printf( "Encounter %s can summon monster %d\n", encounter.name.c_str(), summon.back() );
+  return summon.size();
+}
+
+// Every capturable fiend gets a script that counts any kill as a capture; those whose scripts allow
+// it can also be allies. Trial builds tell which, before the battle lists are known.
+bool randomizer_t::prepareAllies( const std::set<uint16_t>& summoners, std::set<uint16_t>& fiends,
+                                  std::vector<uint16_t>& allies, std::map<std::string, std::vector<char>>& command_files )
+{
+  for (const auto& [id, enemy] : data_pack.enemy_data)
+  {
+    uint16_t monster = static_cast< uint16_t >( id );
+    if (!isArenaFiend( monster ) || !isAbilityRandomizable( *enemy ))
+      continue;
+    uint16_t arena_id = enemy->stats_data->arena_id;
+    bool summoner = summoners.count( monster ) > 0;
+    try
+    {
+      buildFiendExtension( *enemy, arena_id, { 0 }, summoner );
+      allies.push_back( monster );
+      fiends.insert( monster );
+    }
+    catch (const std::exception& ally_error)
+    {
+      try
+      {
+        buildFiendExtension( *enemy, arena_id, {}, summoner );
+        fiends.insert( monster );
+        std::cerr << "Monster " << monster << " cannot be an ally: " << ally_error.what() << std::endl;
+      }
+      catch (const std::exception& e)
+      {
+        std::cerr << "Monster " << monster << " skipped by Necromancy: " << e.what() << std::endl;
+      }
+    }
+  }
+  // The map's order is not fixed, and the picks must follow the seed alone.
+  std::sort( allies.begin(), allies.end() );
+  try
+  {
+    fp_texture_monsters = fpTextureMonsters();
+    if (allies.size() < ALLY_SLOT_COUNT * 2)
+      throw std::runtime_error( "too few fiends can be allies" );
+    command_files = callCommandFiles( allies.size() );
+  }
+  catch (const std::exception& e)
+  {
+    std::cerr << "Necromancy skipped: " << e.what() << std::endl;
+    fiends.clear();
+    allies.clear();
+    return false;
+  }
+  return true;
+}
+
+// Only battles of fiends with the script qualify: any of them may be the last to die, and must take
+// the allies along; a summon's aeon leaves no enemy behind. An ally is never one of the battle's
+// enemies, whose script would make it an ally too. A summon of summon_size fills the last ally slots.
+bool randomizer_t::addAlliesTo( encounter_file_t& encounter, const std::vector<uint16_t>& allies,
+                                const std::set<uint16_t>& fiends, std::map<uint16_t, std::vector<uint32_t>>& ally_battles,
+                                size_t summon_size )
+{
+  std::optional<uint32_t> battle = battleId( encounter.name );
+  std::vector<uint16_t>& ids = encounter.formation->monster_ids;
+  if (ids.size() != AEON_FORMATION_SLOT + 1 || summon_size >= ALLY_SLOT_COUNT)
+    return false;
+  size_t ally_count = ALLY_SLOT_COUNT - summon_size;
+  size_t present = 0;
+  for (size_t slot = 0; slot < ids.size() - summon_size; slot++)
+  {
+    if (ids[ slot ] == EMPTY_FORMATION_SLOT)
+      continue;
+    if (slot >= ALLY_FIRST_SLOT || fiends.count( ids[ slot ] ) == 0)
+      return false;
+    present++;
+  }
+  std::string file = encounter.name + ".bin";
+  if (!battle || present == 0 || present > monsterPositionCapacity( encounter ) ||
+       !sizeIsListed( file_size_table, file_size_offsets, file, encounter.bytes.size() ))
+    return false;
+
+  bool has_fp_textures = std::any_of( ids.begin(), ids.end(), [ & ]( uint16_t id ) { return fp_texture_monsters.count( id ) > 0; } );
+  std::vector<uint16_t> picks;
+  while (picks.size() < ally_count)
+  {
+    uint16_t pick = randomElement( allies );
+    bool enemy = std::find( ids.begin(), ids.end(), pick ) != ids.end();
+    bool fp_textures = fp_texture_monsters.count( pick ) > 0;
+    if (enemy || std::find( picks.begin(), picks.end(), pick ) != picks.end() || ( fp_textures && has_fp_textures ))
+      continue;
+    has_fp_textures = has_fp_textures || fp_textures;
+    picks.push_back( pick );
+  }
+  std::vector<char> areas = encounter.chunks.at( ENCOUNTER_AREAS_CHUNK ).data;
+  addAllyPositions( areas, present, picks.size() );
+  replaceAreas( encounter, areas );
+  changeFileSize( file, encounter.bytes.size() );
+  for (size_t i = 0; i < picks.size(); i++)
+  {
+    ids.at( ALLY_FIRST_SLOT + i ) = picks[ i ];
+    ally_battles[ picks[ i ] ].push_back( *battle );
+  }
+  encounter.writeFormationData();
+  std::string folder = OUTPUT_FOLDER + prefix + BTL_FOLDER + encounter.name;
+  std::filesystem::create_directories( folder );
+  encounter.writeBytesToNewFile( encounter.bytes, folder + "/" + file );
+  std::string waiting;
+  for (uint16_t pick : picks)
+    waiting += " " + std::to_string( pick );
+  printf( "Encounter %s has allies%s waiting\n", encounter.name.c_str(), waiting.c_str() );
+  return true;
 }
 
 void randomizer_t::applyScriptExtension( enemy_data_t* enemy )

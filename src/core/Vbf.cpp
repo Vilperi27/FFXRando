@@ -138,16 +138,15 @@ std::string vbf::normalizePath( const std::string& path )
   return out;
 }
 
-size_t vbf::extract( const std::string& vbf_path, const std::vector<std::string>& prefixes, const std::string& out_root )
+size_t vbf::extract( const std::string& vbf_path, const std::function<bool( const std::string& )>& wanted,
+                     const std::string& out_root )
 {
   std::ifstream file = openVbf( vbf_path );
   vbf_header_t header = readHeader( file, vbf_path );
   size_t extracted = 0;
   for (const auto& [name, index] : header.index_by_name)
   {
-    bool wanted = std::any_of( prefixes.begin(), prefixes.end(),
-                               [ &name ]( const std::string& prefix ) { return name.rfind( prefix, 0 ) == 0; } );
-    if (!wanted)
+    if (!wanted( name ))
       continue;
     std::vector<char> data = readEntry( file, header, header.entries[ index ] );
     std::filesystem::path target = std::filesystem::path( out_root ) / name;

@@ -28,17 +28,16 @@ inline void saveVbfPathSetting( const std::string& path )
   out << path << "\n";
 }
 
-// Archive folders and files the randomizer reads from input/.
-inline std::vector<std::string> randomizerInputPrefixes()
+// Archive files the randomizer reads from input/: its folders, and the monster models' fp textures.
+inline bool isRandomizerInput( const std::string& name )
 {
   std::vector<std::string> folders{ MONSTER_FOLDER, BATTLE_KERNEL_FOLDER, BTL_FOLDER, ABMAP_FOLDER, FILE_SIZE_TABLE, FILE_NAME_TABLE };
   for (const auto& locale : LOCALIZATIONS)
     folders.push_back( locale.second );
-
-  std::vector<std::string> prefixes;
   for (const auto& folder : folders)
-    prefixes.push_back( vbf::normalizePath( folder ) );
-  return prefixes;
+    if (name.rfind( vbf::normalizePath( folder ), 0 ) == 0)
+      return true;
+  return name.rfind( MONSTER_MODEL_FOLDER, 0 ) == 0 && name.find( MONSTER_FP_TEXTURE_FOLDER ) != std::string::npos;
 }
 
 inline std::filesystem::path modsFolder( const std::string& vbf_path )
