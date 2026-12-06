@@ -82,6 +82,7 @@
     <ClCompile Include="src\hook\Log.cpp" />
     <ClCompile Include="src\hook\Module.cpp" />
     <ClCompile Include="src\hook\MonsterLoad.cpp" />
+    <ClCompile Include="src\hook\EffectChrs.cpp" />
     <ClCompile Include="src\hook\EnemyTargets.cpp" />
     <ClCompile Include="src\hook\PartyFacing.cpp" />
     <ClCompile Include="src\hook\Patch.cpp" />
@@ -97,6 +98,7 @@
     <ClInclude Include="src\hook\Game.hpp" />
     <ClInclude Include="src\hook\Log.hpp" />
     <ClInclude Include="src\hook\MonsterLoad.hpp" />
+    <ClInclude Include="src\hook\EffectChrs.hpp" />
     <ClInclude Include="src\hook\EnemyTargets.hpp" />
     <ClInclude Include="src\hook\PartyFacing.hpp" />
     <ClInclude Include="src\hook\Patch.hpp" />

@@ -4,6 +4,7 @@
 #include "CallMenu.hpp"
 #include "CameraSize.hpp"
 #include "CrashTrace.hpp"
+#include "EffectChrs.hpp"
 #include "EnemyTargets.hpp"
 #include "Game.hpp"
 #include "Log.hpp"
@@ -42,6 +43,7 @@ namespace
       installCallMenu( modules.parent_path() );
       installPartyFacing();
       installEnemyTargets();
+      installEffectChrs();
       installArenaScale();
       installCameraSize();
     }
